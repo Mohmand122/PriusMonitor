@@ -198,7 +198,7 @@ class MainActivity : Activity() {
         bar.addView(button("Scan for faults", accent) { scanFaults() }, lp())
         bar.addView(button("Clear codes", panel) { confirmClear() }, lp())
         col.addView(bar)
-        faultSummary = text("Connect, then press Scan. Reads the engine and hybrid system computers.", 16f, muted)
+        faultSummary = text("Connect, then press Scan. Reads the engine, hybrid system, ABS/brakes, airbag and power-steering computers. Clear codes clears the engine and hybrid codes only.", 16f, muted)
         col.addView(faultSummary, lp())
         faultList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(faultList)
@@ -448,10 +448,20 @@ class MainActivity : Activity() {
         faultList.removeAllViews()
         scope.launch {
             try {
-                val codes = withContext(Dispatchers.IO) {
-                    e.readDtcs("03", "Stored") + e.readDtcs("07", "Pending") + e.readDtcs("0A", "Permanent")
-                }.distinctBy { it.code + it.ecu + it.kind }
+                val (std, modules) = withContext(Dispatchers.IO) {
+                    val s = e.readDtcs("03", "Stored") + e.readDtcs("07", "Pending") + e.readDtcs("0A", "Permanent")
+                    Pair(s, Obd.toyotaModules.map { e.readModuleDtcs(it) })
+                }
+                val codes = (std + modules.flatMap { it.codes }).distinctBy { it.code + it.ecu + it.kind }
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                val checked = "Engine & hybrid system: checked\n" + modules.joinToString("\n") { r ->
+                    r.module.name + ": " + when {
+                        !r.answered -> "no reply (not supported yet on this car)"
+                        r.codes.isEmpty() -> "checked, no codes"
+                        else -> "${r.codes.size} code${if (r.codes.size > 1) "s" else ""}"
+                    }
+                }
+                faultList.addView(text(checked, 15f, muted), lp(ViewGroup.LayoutParams.MATCH_PARENT))
                 if (codes.isEmpty()) {
                     faultSummary.text = "No fault codes found ($time)."; faultSummary.setTextColor(accent)
                 } else {

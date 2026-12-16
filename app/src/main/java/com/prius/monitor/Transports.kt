@@ -161,8 +161,13 @@ class DemoTransport : Transport {
         return sb.toString()
     }
 
+    private var header = "7DF"
+
     private fun reply(cmd: String): String {
+        if (cmd.startsWith("ATSH")) { header = cmd.substring(4); return "OK" }
         if (cmd.startsWith("AT")) return if (cmd == "ATZ") "ELM327 v1.5" else "OK"
+        if (header == "7B0") return if (cmd == "03") frame("7B8", 0x43, 0x01, 0x42, 0x05) else "NO DATA" // C0205
+        if (header != "7DF") return "NO DATA"
         val s = (System.currentTimeMillis() - t0) / 1000.0
         val speed = (45 + 35 * Math.sin(s / 9)).toInt().coerceAtLeast(0)
         val engineOn = Math.sin(s / 6) > -0.2

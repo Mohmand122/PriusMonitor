@@ -3,7 +3,7 @@
 An Android app for the car's Android screen (or any Android phone). It connects to an ELM327 OBD2 adapter and shows:
 
 - **Live data**: speed, engine RPM, hybrid battery level, coolant temperature, 12V battery voltage, engine load, throttle, intake and outside air temperature, and fuel level. Values turn amber or red when something needs attention: overheating above 105 °C, a weak 12V battery, or low hybrid battery.
-- **Faults**: reads stored, pending and permanent fault codes from the **engine** and **hybrid system** computers, explains common Prius codes in plain words, and clears codes.
+- **Faults**: reads stored, pending and permanent fault codes from the **engine** and **hybrid system** computers, plus the **ABS / brakes / skid control**, **airbag** and **power steering** computers (experimental: Toyota's own protocol, to be confirmed on the car). Explains common Prius codes in plain words, including wheel speed sensor faults, and clears engine and hybrid codes.
 - **Trip recording**: saves every reading to a CSV file you can open in Excel.
 - **Console**: send raw ELM327/OBD2 commands, for testing and adding new readings.
 - **Demo mode**: try the whole app without a car or an adapter.
@@ -56,7 +56,7 @@ Trip files are saved in `Android/data/com.prius.monitor/files/trips/` on the scr
 ## Limits to know
 
 - **This code has not been compiled or tested on a real car yet.** The first build might need small fixes in Android Studio. The fault-code and reply parsing logic has been checked.
-- The app reads the **engine and hybrid system** computers, where almost all Prius warning-light codes come from. ABS, airbag and body modules use Toyota's own protocol and are **not** read.
+- The ABS, airbag and power-steering checks use Toyota's own addresses and are **experimental**. If a module shows "no reply", use the Console to test commands and the app can be adjusted for your car. Suspension, shock absorber and brake wear can't be measured: the car has no sensors for them.
 - **Hybrid battery %** is the car's own reading (standard PID 5B). Per-block battery voltages (for checking weak battery modules) are Toyota-specific. They can be added later using the Console tab, once we see how your car answers.
 - If the screen's Wi-Fi joins the adapter but the app can't connect, turn off mobile data or "switch to better network" on the screen, so Android doesn't route around a Wi-Fi network that has no internet.
 

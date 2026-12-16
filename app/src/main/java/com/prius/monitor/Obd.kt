@@ -14,7 +14,22 @@ class Dtc(val code: String, val ecu: String, val kind: String) {
     val description: String get() = Obd.describe(code)
 }
 
+/** A Toyota control unit outside the standard OBD2 set, reached on its own CAN address. */
+class Module(val name: String, val request: String, val reply: String)
+
+class ModuleResult(val module: Module, val answered: Boolean, val codes: List<Dtc>)
+
 object Obd {
+    /**
+     * Toyota modules that standard OBD2 apps can't see. Addresses are the usual Toyota ones;
+     * if one doesn't answer on this car, the Faults screen says so rather than guessing.
+     */
+    val toyotaModules = listOf(
+        Module("ABS / brakes / skid control", "7B0", "7B8"),
+        Module("Airbags", "780", "788"),
+        Module("Power steering", "7A1", "7A9"),
+    )
+
     /** Readings shown on the Live screen, in this order. */
     val livePids = listOf(
         Pid("0D", "Speed", "km/h", 1) { it[0].toDouble() },
@@ -71,6 +86,13 @@ object Obd {
         "P0455" to "EVAP system large leak. Check that the fuel cap is tight.",
         "P0505" to "Idle control system.",
         "U0100" to "Lost communication with the engine computer.",
+        "C0200" to "Front right wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
+        "C0205" to "Front left wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
+        "C0210" to "Rear right wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
+        "C0215" to "Rear left wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
+        "C1241" to "Low power supply voltage to the brake computer. Often a weak 12V battery — check it first.",
+        "C1259" to "Hybrid system regenerative braking malfunction. Usually set together with a hybrid (P) code — read those first.",
+        "C1310" to "Hybrid system malfunction reported to the brake computer. Read the hybrid (P) codes first.",
     )
 
     fun describe(code: String): String = known[code] ?: when (code.firstOrNull()) {

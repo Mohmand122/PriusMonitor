@@ -76,6 +76,44 @@ class Elm327(private val transport: Transport) {
         return out
     }
 
+    /**
+     * Reads fault codes from a Toyota module on its own address. Tries the standard request,
+     * then Toyota's own (KWP 0x13), then UDS (0x19). Experimental until tested on the car.
+     * Holds the lock throughout so live polling can't run with the changed header.
+     */
+    fun readModuleDtcs(m: Module): ModuleResult = synchronized(lock) {
+        try {
+            command("ATSH" + m.request)
+            command("ATCRA" + m.reply)
+            for ((req, ok) in listOf("03" to 0x43, "13" to 0x53, "1902FF" to 0x59)) {
+                val d = request(req, 4000)[m.reply] ?: continue
+                if (d.isEmpty() || d[0] != ok) continue
+                val codes = mutableListOf<Dtc>()
+                if (ok == 0x59) {
+                    var i = 3 // 59 02 <mask>, then 4-byte records: 3 DTC bytes + status
+                    while (i + 3 < d.size) {
+                        if (d[i] != 0 || d[i + 1] != 0) {
+                            val sub = if (d[i + 2] != 0) "-%02X".format(d[i + 2]) else ""
+                            codes += Dtc(Obd.decodeDtc(d[i], d[i + 1]) + sub, m.name, "Stored")
+                        }
+                        i += 4
+                    }
+                } else {
+                    var i = 2
+                    while (i + 1 < d.size) {
+                        if (d[i] != 0 || d[i + 1] != 0) codes += Dtc(Obd.decodeDtc(d[i], d[i + 1]), m.name, "Stored")
+                        i += 2
+                    }
+                }
+                return ModuleResult(m, true, codes)
+            }
+            ModuleResult(m, false, emptyList())
+        } finally {
+            command("ATCRA")
+            command("ATSH7DF")
+        }
+    }
+
     /** Clears stored codes and turns off the check-engine light. Returns how many modules confirmed. */
     fun clearDtcs(): Int = request("04", 6000).count { (_, d) -> d.isNotEmpty() && d[0] == 0x44 }
 
