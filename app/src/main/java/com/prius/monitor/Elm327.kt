@@ -34,13 +34,57 @@ class Elm327(private val transport: Transport) {
         adapterVersion = command("ATZ", 4000).lines().lastOrNull { it.isNotBlank() }?.trim() ?: ""
         Thread.sleep(300)
         for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1", "ATSP6")) command(c)
-        val probe = command("0100", 6000)
+        var probe = command("0100", 6000)
+        if (parse(probe).isEmpty()) {
+            // Not the usual Prius protocol (CAN 11-bit 500k): let the adapter search for it.
+            command("ATSP0")
+            probe = command("0100", 12000)
+        }
         if (parse(probe).isEmpty()) {
             throw IllegalStateException(
                 "Adapter found, but the car did not answer. Switch the car ON (READY or ignition ON) and try again.\nAdapter said: $probe"
             )
         }
+        protocol = command("ATDPN").trim()
         return adapterVersion
+    }
+
+    var protocol = ""
+        private set
+
+    /**
+     * Read-only vehicle report: adapter identity, protocol, VIN and calibration, and how each
+     * Toyota module answers. Only reads (modes 01, 03, 09, 13, 19, 21) — nothing is written,
+     * cleared or actuated. The raw replies are what's needed to add Toyota-specific data.
+     */
+    fun vehicleReport(): String = synchronized(lock) {
+        val sb = StringBuilder()
+        fun ask(cmd: String, timeout: Long = 4000) {
+            val r = command(cmd, timeout).replace("\r", " | ").replace("\n", " | ").trim()
+            sb.append(cmd.padEnd(8)).append(" → ").append(r.ifBlank { "(no reply)" }).append('\n')
+        }
+        sb.append("== Adapter ==\n")
+        listOf("ATI", "AT@1", "ATDP", "ATDPN", "ATRV").forEach { ask(it) }
+        sb.append("\n== Standard OBD2 (all modules) ==\n")
+        listOf("0100", "0120", "0140", "0902", "0904", "090A").forEach { ask(it, 6000) }
+
+        val probes = Obd.toyotaModules.map { Triple(it.name, it.request, it.reply) to listOf("03", "13", "1902FF") } +
+            listOf(
+                Triple("Hybrid control (HV ECU)", "7E2", "7EA") to listOf("2101", "2181", "2187"),
+                Triple("Hybrid battery ECU", "7E3", "7EB") to listOf("2101", "21CE", "21CF", "2181", "2187"),
+            )
+        try {
+            for ((m, cmds) in probes) {
+                sb.append("\n== ${m.first} (${m.second} → ${m.third}) ==\n")
+                command("ATSH" + m.second)
+                command("ATCRA" + m.third)
+                cmds.forEach { ask(it, 5000) }
+            }
+        } finally {
+            command("ATCRA")
+            command("ATSH7DF")
+        }
+        sb.toString()
     }
 
     /**

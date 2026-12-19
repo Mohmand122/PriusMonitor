@@ -165,7 +165,10 @@ class DemoTransport : Transport {
 
     private fun reply(cmd: String): String {
         if (cmd.startsWith("ATSH")) { header = cmd.substring(4); return "OK" }
-        if (cmd.startsWith("AT")) return if (cmd == "ATZ") "ELM327 v1.5" else "OK"
+        if (cmd == "ATDPN") return "A6"
+        if (cmd == "ATDP") return "ISO 15765-4 (CAN 11/500)"
+        if (cmd == "ATRV") return "14.1V"
+        if (cmd.startsWith("AT")) return if (cmd == "ATZ" || cmd == "ATI") "ELM327 v1.5 (DEMO)" else "OK"
         if (header == "7B0") return if (cmd == "03") frame("7B8", 0x43, 0x01, 0x42, 0x05) else "NO DATA" // C0205
         if (header != "7DF") return "NO DATA"
         val s = (System.currentTimeMillis() - t0) / 1000.0

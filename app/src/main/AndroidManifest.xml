@@ -13,11 +13,12 @@
 
     <application
         android:allowBackup="true"
-        android:label="Prius Monitor"
+        android:label="PriusMonitor Pro"
         android:icon="@android:drawable/ic_menu_compass"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
+            android:screenOrientation="sensorLandscape"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">

@@ -44,7 +44,7 @@ class MainActivity : Activity() {
     private var pollJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("prius", Context.MODE_PRIVATE) }
-    private val modes = listOf("Demo (no car)", "Wi-Fi adapter", "USB adapter", "Bluetooth adapter")
+    private val modes = listOf("Bluetooth adapter", "Wi-Fi adapter", "USB adapter", "Demo (no car)")
 
     // views
     private lateinit var modeSpinner: Spinner
@@ -55,6 +55,11 @@ class MainActivity : Activity() {
     private lateinit var faultView: View
     private lateinit var consoleView: View
     private val tabButtons = mutableListOf<Button>()
+    private lateinit var demoBanner: TextView
+    private lateinit var systemsView: View
+    private lateinit var systemsList: LinearLayout
+    private val moduleStatus = mutableMapOf<String, ModuleResult>()
+    private var lastReport = ""
     private val tileValues = mutableMapOf<String, TextView>()
     private val latest = mutableMapOf<String, Double?>()
     private lateinit var recordBtn: Button
@@ -117,7 +122,7 @@ class MainActivity : Activity() {
 
         // --- top bar: title, adapter type, connect, status
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(text("Prius Monitor", 22f, ink, true), lp())
+        top.addView(text("PriusMonitor Pro", 22f, ink, true), lp())
         modeSpinner = Spinner(this).apply {
             adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, modes) {
                 override fun getView(p: Int, v: View?, g: ViewGroup) =
@@ -125,7 +130,7 @@ class MainActivity : Activity() {
                 override fun getDropDownView(p: Int, v: View?, g: ViewGroup) =
                     (super.getDropDownView(p, v, g) as TextView).apply { setTextColor(ink); setBackgroundColor(panel); textSize = 18f; setPadding(dp(16), dp(14), dp(16), dp(14)) }
             }
-            setSelection(prefs.getInt("mode", 0))
+            setSelection(prefs.getInt("mode2", 0))
             background = rounded(panel, 10)
             setPadding(dp(12), 0, dp(12), 0)
         }
@@ -135,10 +140,14 @@ class MainActivity : Activity() {
         statusText = text("Not connected", 15f, muted)
         top.addView(statusText, lp(weight = 1f).apply { width = 0 })
         root.addView(top)
+        demoBanner = text("DEMO DATA — these readings are simulated, not from your car. Choose Bluetooth, Wi-Fi or USB to read the Prius.", 15f, Color.BLACK, true).apply {
+            setBackgroundColor(warn); setPadding(dp(14), dp(8), dp(14), dp(8)); visibility = View.GONE
+        }
+        root.addView(demoBanner, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
 
         // --- tabs
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Live data", "Faults", "Console").forEachIndexed { i, name ->
+        listOf("Live data", "Faults", "Systems", "Console").forEachIndexed { i, name ->
             val b = button(name) { showTab(i) }
             tabButtons += b
             tabs.addView(b, lp(0, weight = 1f))
@@ -148,13 +157,13 @@ class MainActivity : Activity() {
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        liveView = buildLive(); faultView = buildFaults(); consoleView = buildConsole()
-        listOf(liveView, faultView, consoleView).forEach { content.addView(it) }
+        liveView = buildLive(); faultView = buildFaults(); systemsView = buildSystems(); consoleView = buildConsole()
+        listOf(liveView, faultView, systemsView, consoleView).forEach { content.addView(it) }
         return root
     }
 
     private fun showTab(i: Int) {
-        listOf(liveView, faultView, consoleView).forEachIndexed { j, v -> v.visibility = if (i == j) View.VISIBLE else View.GONE }
+        listOf(liveView, faultView, systemsView, consoleView).forEachIndexed { j, v -> v.visibility = if (i == j) View.VISIBLE else View.GONE }
         tabButtons.forEachIndexed { j, b -> b.background = rounded(if (i == j) Color.parseColor("#2A3439") else panel, 10) }
     }
 
@@ -219,6 +228,11 @@ class MainActivity : Activity() {
             if (c.isNotEmpty()) sendRaw(c)
         }, lp())
         col.addView(bar)
+        val reportBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        reportBar.addView(button("Vehicle report", accent) { runReport() }, lp())
+        reportBar.addView(button("Copy report") { copyReport() }, lp())
+        reportBar.addView(text("Read-only check of your adapter, car and Toyota modules. Send the report to add Toyota-specific data for your car.", 13f, muted), lp(0, weight = 1f))
+        col.addView(reportBar)
         consoleLog = text("Send raw ELM327 / OBD2 commands. Useful for testing Prius-specific readings.\n", 14f, ink).apply {
             typeface = Typeface.MONOSPACE; setTextIsSelectable(true)
         }
@@ -242,12 +256,12 @@ class MainActivity : Activity() {
 
     private fun connect() {
         val mode = modeSpinner.selectedItemPosition
-        prefs.edit().putInt("mode", mode).apply()
+        prefs.edit().putInt("mode2", mode).apply()
         when (mode) {
-            0 -> startConnection(DemoTransport())
+            0 -> pickBluetooth()
             1 -> askWifi()
             2 -> askUsb()
-            3 -> pickBluetooth()
+            3 -> startConnection(DemoTransport())
         }
     }
 
@@ -313,6 +327,8 @@ class MainActivity : Activity() {
                     e.adapterVersion
                 }
                 setStatus("Connected · ${t.name} · $version", accent)
+                demoBanner.visibility = if (t is DemoTransport) View.VISIBLE else View.GONE
+                refreshSystems()
                 connectBtn.text = "Disconnect"
                 log("Connected via ${t.name} ($version)")
                 startPolling()
@@ -346,6 +362,8 @@ class MainActivity : Activity() {
         if (t != null) Thread { t.close() }.start()
         if (::connectBtn.isInitialized) {
             connectBtn.text = "Connect"
+            demoBanner.visibility = View.GONE
+            refreshSystems()
             setStatus("Not connected")
             tileValues.values.forEach { it.text = "—" }
         }
@@ -462,6 +480,8 @@ class MainActivity : Activity() {
                     }
                 }
                 faultList.addView(text(checked, 15f, muted), lp(ViewGroup.LayoutParams.MATCH_PARENT))
+                modules.forEach { moduleStatus[it.module.name] = it }
+                refreshSystems()
                 if (codes.isEmpty()) {
                     faultSummary.text = "No fault codes found ($time)."; faultSummary.setTextColor(accent)
                 } else {
@@ -516,5 +536,103 @@ class MainActivity : Activity() {
                 log(r.ifBlank { "(no reply)" })
             } catch (ex: Exception) { log("Error: ${ex.message}") }
         }
+    }
+
+    // =====================================================================
+    // Systems: what the app can read on this car, honestly labelled
+    // =====================================================================
+
+    private fun buildSystems(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text("What this app can check on your Prius. A system is marked working only after your car has answered.", 15f, muted), lp())
+        systemsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(systemsList)
+
+        col.addView(text("How to use a fault code", 19f, ink, true), lp())
+        col.addView(text(
+            "1. Read the codes and note which computer reported them.\n" +
+            "2. Compare live readings with normal values (for example coolant 80–100 °C when warm, 12V battery 13.5–14.8 V when READY).\n" +
+            "3. Check related systems: a hybrid fault often sets brake codes too, so fix the hybrid (P) code first.\n" +
+            "4. A code says what the car detected, not which part is broken. Confirm with a test before replacing parts.\n" +
+            "5. After a repair, clear the codes, drive, and scan again to confirm they stay away.", 16f, ink), lp())
+        col.addView(text(
+            "SAFETY: The orange cables and the hybrid battery carry dangerous high voltage. Never open the battery or disconnect orange cables. " +
+            "Airbag codes are never cleared by this app. Leave high-voltage, airbag and brake repairs to a qualified hybrid technician.", 16f, Color.BLACK, true).apply {
+            setBackgroundColor(warn); setPadding(dp(14), dp(12), dp(14), dp(12))
+        }, lp(ViewGroup.LayoutParams.MATCH_PARENT))
+        refreshSystems()
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun refreshSystems() {
+        if (!::systemsList.isInitialized) return
+        systemsList.removeAllViews()
+        val connected = elm != null && transport !is DemoTransport
+        val ok = "Working" to accent
+        val std = (if (connected) "Working — standard OBD2" else "Supported — standard OBD2") to (if (connected) accent else ink)
+        val enhanced = "Needs Toyota data — run Vehicle report (Console tab)" to warn
+        val rows = mutableListOf(
+            Triple("Engine & emissions", "Speed, RPM, coolant, load, throttle, air temps, fuel level; engine fault codes.", std),
+            Triple("Hybrid system — codes & charge", "Hybrid fault codes and hybrid battery charge % (PID 5B).", std),
+            Triple("12V battery", "Charging voltage. Low readings set many false faults — check it first.", std),
+        )
+        for (m in Obd.toyotaModules) {
+            val r = moduleStatus[m.name]
+            val st = when {
+                r == null -> "Not tested yet — run Scan for faults" to muted
+                r.answered -> ok.first + " — fault codes readable" to accent
+                else -> "No reply — needs Toyota-specific setup" to warn
+            }
+            rows += Triple(m.name, "Fault codes (wheel speed sensors, brake actuator, airbag, steering).", st)
+        }
+        rows += listOf(
+            Triple("Hybrid battery blocks", "Voltage, temperature and resistance of each block; cooling fan.", enhanced),
+            Triple("Inverter & motor-generators", "Inverter temperature and cooling, MG1/MG2 speed and torque.", enhanced),
+            Triple("Transaxle, A/C and body", "Transaxle temperature, electric A/C compressor, body computer.", enhanced),
+            Triple("Suspension, shocks, brake wear", "No sensors in the car — needs a physical inspection.", "Physical check only" to muted),
+        )
+        for ((name, detail, st) in rows) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; background = rounded(panel); setPadding(dp(16), dp(10), dp(16), dp(10)); gravity = Gravity.CENTER_VERTICAL
+            }
+            val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            left.addView(text(name, 18f, ink, true))
+            left.addView(text(detail, 14f, muted))
+            card.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f))
+            card.addView(text(st.first, 16f, st.second, true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            systemsList.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
+        }
+    }
+
+    // ---- vehicle report ----
+
+    private fun runReport() {
+        val e = elm ?: run { toast("Connect first."); return }
+        log("\nRunning vehicle report… (about 1 minute; keep the car ON)")
+        scope.launch {
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+                val body = withContext(Dispatchers.IO) { e.vehicleReport() }
+                val head = "PriusMonitor Pro vehicle report · $stamp\nConnection: ${transport?.name} · protocol ${e.protocol}\n" +
+                    (if (transport is DemoTransport) "DEMO — not a real car\n" else "") + "\n"
+                lastReport = head + body
+                log(lastReport)
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val dir = File(getExternalFilesDir(null), "reports").apply { mkdirs() }
+                        File(dir, "report_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()) + ".txt")
+                            .apply { writeText(lastReport) }.absolutePath
+                    } catch (_: Exception) { null }
+                }
+                log(if (saved != null) "Report saved: $saved\nPress Copy report, or photograph this screen, and send it to Claude." else "Report done (could not save file). Press Copy report.")
+            } catch (ex: Exception) { log("Report failed: ${ex.message}") }
+        }
+    }
+
+    private fun copyReport() {
+        if (lastReport.isEmpty()) { toast("Run Vehicle report first."); return }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("PriusMonitor report", lastReport))
+        toast("Report copied. Paste it into a message to send it.")
     }
 }
