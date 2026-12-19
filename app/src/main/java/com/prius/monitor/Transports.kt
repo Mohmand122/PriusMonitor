@@ -192,6 +192,7 @@ class DemoTransport : Transport {
             "0106" -> frame("7E8", 0x41, 0x06, 130)
             "0107" -> frame("7E8", 0x41, 0x07, 126)
             "015E" -> "NO DATA"
+            "0101" -> frame("7E8", 0x41, 0x01, if (codesCleared) 0x00 else 0x81, 0x07, 0x65, if (codesCleared) 0x65 else 0x04)
             "03" -> if (codesCleared) frame("7E8", 0x43, 0x00)
                     else frame("7E8", 0x43, 0x01, 0x04, 0x01) + "\r" + frame("7EA", 0x43, 0x01, 0x0A, 0x93)
             "07" -> frame("7E8", 0x47, 0x00)

@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.6.0
+# PriusMonitor Pro — 0.7.0
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,13 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.7.0 — Health ratings and driving warnings
+
+- **Cooling performance** (Good / Watch / Check): warm-up time to 80 °C, peak under load, time above 100 °C, stability while warm with the engine running. Detects overheating, a stuck-open thermostat, low coolant or air in the system. Coolant *condition* (corrosion protection) still needs a test strip, so it stays a time-based reminder.
+- **Hybrid battery behaviour** (Good / Watch / Check): range of the charge level (PID 5B) and the fastest swing within one minute, after 10 minutes of driving. An early indicator of weak blocks, not a diagnosis; thresholds to be tuned once real data from this car is seen.
+- **Check-engine light & readiness** (PID 0101, every 30 s): warning light, stored-code count and each emission self-test's status.
+- **Warnings while driving**: red banner on every tab plus a beep for overheating (≥105 °C), 12V below 12.0 V, hybrid charge below 25%, check-engine light on, or a new fault code appearing. Tap to hide for 10 minutes. Never shown in Demo mode.
 
 ## New in 0.6.0 — Fuel and Service
 
@@ -80,6 +87,7 @@ app/src/main/java/com/prius/monitor/
   BleTransport.kt   Bluetooth LE connection: GATT profile, channel detection, notifications
   Fuel.kt           fuel flow, distance, trip and fill-up totals, calibration
   Maintenance.kt    service items, intervals, odometer tracking, due status
+  Health.kt         cooling and hybrid battery ratings, readiness (PID 0101) parsing
 ```
 
 Build locally: open in Android Studio (JDK 17), sync Gradle, Build → Build APK(s).

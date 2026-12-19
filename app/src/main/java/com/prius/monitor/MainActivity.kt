@@ -69,6 +69,14 @@ class MainActivity : Activity() {
     private var coolantMax: Double? = null
     private var voltMin: Double? = null
     private var lastServiceRefresh = 0L
+    private val health = HealthTracker()
+    private var monitor: MonitorStatus? = null
+    private var firstCodeCount: Int? = null
+    private var lastStatusRead = 0L
+    private lateinit var alertBanner: TextView
+    private val activeAlerts = mutableSetOf<String>()
+    private val snoozedUntil = mutableMapOf<String, Long>()
+    private val tone by lazy { try { android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 90) } catch (_: Exception) { null } }
     private lateinit var systemsView: View
     private lateinit var systemsList: LinearLayout
     private val moduleStatus = mutableMapOf<String, ModuleResult>()
@@ -157,6 +165,16 @@ class MainActivity : Activity() {
             setBackgroundColor(warn); setPadding(dp(14), dp(8), dp(14), dp(8)); visibility = View.GONE
         }
         root.addView(demoBanner, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
+        alertBanner = text("", 18f, Color.WHITE, true).apply {
+            setBackgroundColor(bad); setPadding(dp(14), dp(10), dp(14), dp(10)); visibility = View.GONE
+            setOnClickListener {
+                val until = System.currentTimeMillis() + 10 * 60_000
+                activeAlerts.forEach { snoozedUntil[it] = until }
+                visibility = View.GONE
+                toast("Warnings hidden for 10 minutes.")
+            }
+        }
+        root.addView(alertBanner, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
 
         // --- tabs
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -395,6 +413,8 @@ class MainActivity : Activity() {
                 }
                 setStatus("Connected · ${t.name} · $version", accent)
                 demoBanner.visibility = if (t is DemoTransport) View.VISIBLE else View.GONE
+                health.reset(); monitor = null; firstCodeCount = null; lastStatusRead = 0L
+                activeAlerts.clear(); snoozedUntil.clear()
                 refreshSystems()
                 connectBtn.text = "Disconnect"
                 log("Connected via ${t.name} ($version), protocol ${elm?.protocol}")
@@ -433,6 +453,7 @@ class MainActivity : Activity() {
         if (::connectBtn.isInitialized) {
             connectBtn.text = "Connect"
             demoBanner.visibility = View.GONE
+            alertBanner.visibility = View.GONE
             refreshSystems()
             setStatus("Not connected")
             tileValues.values.forEach { it.text = "—" }
@@ -477,6 +498,15 @@ class MainActivity : Activity() {
                 repeat(2) { if (!readOne(e, slow[turn++ % slow.size])) return@launch }
                 fuel.update(System.currentTimeMillis(), latest["0D"], latest["0C"], latest["10"],
                     latest["44"], latest["06"], latest["07"], latest["5E"])
+                val now = System.currentTimeMillis()
+                health.update(now, latest["05"], latest["0C"], latest["5B"])
+                if (now - lastStatusRead > 30_000) {
+                    lastStatusRead = now
+                    val st = try { withContext(Dispatchers.IO) { MonitorStatus.parse(e.request("0101")) } }
+                        catch (ex: CancellationException) { throw ex } catch (ex: Exception) { lostConnection(ex); return@launch }
+                    if (st != null) { monitor = st; if (firstCodeCount == null) firstCodeCount = st.codeCount }
+                }
+                checkAlerts()
                 updateFuelView()
                 writeLogRow()
                 delay(50)
@@ -860,7 +890,7 @@ class MainActivity : Activity() {
     private fun healthReport(): String {
         if (elm == null) return "Connect to the car to check the 12V battery, cooling system and engine fuel mixture."
         val lines = mutableListOf<String>()
-        val v = latest["42"]; val rpm = latest["0C"]
+        val v = latest["42"]
         lines += when {
             v == null -> "12V battery: no reading."
             v < 12.0 -> "12V battery: ${format(v, 1)} V — LOW. Have the 12V battery tested soon."
@@ -868,13 +898,17 @@ class MainActivity : Activity() {
             v > 15.0 -> "12V battery: ${format(v, 1)} V — too high; have the charging system checked."
             else -> "12V battery: ${format(v, 1)} V — OK."
         }
-        val c = latest["05"]; val cm = coolantMax
-        lines += when {
-            c == null -> "Coolant: no reading."
-            cm != null && cm >= 105 -> "Coolant: reached ${format(cm, 0)} °C — OVERHEATING. Stop safely and check the coolant level when cool."
-            rpm != null && rpm > 0 && fuel.tripSeconds > 1200 && (cm ?: 0.0) < 70 -> "Coolant: only ${format(cm ?: 0.0, 0)} °C after 20 minutes — the thermostat may be stuck open (code P0128)."
-            else -> "Coolant: ${format(c, 0)} °C now, highest ${format(cm ?: c, 0)} °C this session — OK (warm engine 80–100 °C)."
-        }
+        val m = monitor
+        lines.add(0, when {
+            m == null -> "Check-engine light: reading…"
+            m.milOn -> "Check-engine light: ON — ${m.codeCount} code(s) stored. Open Faults → Scan for faults."
+            m.codeCount > 0 -> "Check-engine light: off, but ${m.codeCount} code(s) stored. Open Faults → Scan for faults."
+            else -> "Check-engine light: off, no codes stored."
+        })
+        if (m != null) lines += if (m.incomplete.isEmpty()) "Emission self-tests: all ${m.supportedCount} complete — ready for inspection."
+            else "Emission self-tests: ${m.supportedCount - m.incomplete.size} of ${m.supportedCount} complete. Not yet: ${m.incomplete.joinToString()}. Normal after clearing codes or a battery disconnect; they complete with a few days of mixed driving."
+        val cool = health.cooling()
+        lines += "Cooling performance — ${cool.rating.label.uppercase()}: ${cool.text}"
         val st = latest["06"]; val lt = latest["07"]
         if (st != null || lt != null) {
             val total = (st ?: 0.0) + (lt ?: 0.0)
@@ -884,9 +918,8 @@ class MainActivity : Activity() {
                 else -> "Fuel mixture: trims ${if (total >= 0) "+" else ""}${format(total, 0)}% — OK (within ±15%)."
             }
         } else lines += "Fuel mixture: shows once the engine has run."
-        latest["5B"]?.let { b ->
-            lines += if (b < 20) "Hybrid battery charge: ${format(b, 0)}% — low. If it stays low while driving, have the hybrid battery checked." else "Hybrid battery charge: ${format(b, 0)}% — normal range."
-        }
+        val hv = health.hybridBattery()
+        lines += "Hybrid battery behaviour — ${hv.rating.label.uppercase()}: ${hv.text}"
         return lines.joinToString("\n")
     }
 
@@ -948,5 +981,30 @@ class MainActivity : Activity() {
                 refreshService()
             }
             .setNegativeButton("Cancel", null).show()
+    }
+
+    // =====================================================================
+    // Warnings while driving
+    // =====================================================================
+
+    private fun checkAlerts() {
+        if (transport is DemoTransport || elm == null) { alertBanner.visibility = View.GONE; return }
+        val now = System.currentTimeMillis()
+        val alerts = linkedMapOf<String, String>()
+        latest["05"]?.let { if (it >= 105) alerts["hot"] = "ENGINE OVERHEATING ${format(it, 0)} °C — stop safely, switch off, let it cool, check coolant." }
+        latest["42"]?.let { if (it in 5.0..12.0) alerts["12v"] = "12V battery low: ${format(it, 1)} V — have the 12V battery and charging tested." }
+        latest["5B"]?.let { if (it < 25) alerts["hv"] = "Hybrid battery charge very low: ${format(it, 0)}% — drive gently; have the hybrid battery checked if it repeats." }
+        monitor?.let { m ->
+            if (m.milOn) alerts["mil"] = "Check-engine light is ON (${m.codeCount} code${if (m.codeCount == 1) "" else "s"}). Open Faults → Scan for faults."
+            val first = firstCodeCount
+            if (first != null && m.codeCount > first) alerts["new"] = "New fault code detected while driving. Open Faults → Scan for faults."
+        }
+        val shown = alerts.filterKeys { (snoozedUntil[it] ?: 0L) < now }
+        if (shown.isEmpty()) { alertBanner.visibility = View.GONE; activeAlerts.clear(); return }
+        val isNew = shown.keys.any { it !in activeAlerts }
+        activeAlerts.clear(); activeAlerts.addAll(shown.keys)
+        alertBanner.text = "⚠ " + shown.values.joinToString("\n⚠ ") + "\n(tap to hide for 10 minutes)"
+        alertBanner.visibility = View.VISIBLE
+        if (isNew) try { tone?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 600) } catch (_: Exception) {}
     }
 }
