@@ -15,7 +15,7 @@ class Dtc(val code: String, val ecu: String, val kind: String) {
 }
 
 /** A Toyota control unit outside the standard OBD2 set, reached on its own CAN address. */
-class Module(val name: String, val request: String, val reply: String)
+class Module(val name: String, val request: String, val reply: String, val detail: String = "")
 
 class ModuleResult(val module: Module, val answered: Boolean, val codes: List<Dtc>)
 
@@ -25,9 +25,9 @@ object Obd {
      * if one doesn't answer on this car, the Faults screen says so rather than guessing.
      */
     val toyotaModules = listOf(
-        Module("ABS / brakes / skid control", "7B0", "7B8"),
-        Module("Airbags", "780", "788"),
-        Module("Power steering", "7A1", "7A9"),
+        Module("ABS / brakes / skid control", "7B0", "7B8", "Fault codes: wheel speed sensors, brake actuator, skid control, regenerative braking."),
+        Module("Airbags", "780", "788", "Fault codes: airbag and seat-belt systems. Read-only — never cleared by this app."),
+        Module("Power steering", "7A1", "7A9", "Fault codes: electric power steering motor and torque sensor."),
     )
 
     /** Readings shown on the Live screen, in this order. */

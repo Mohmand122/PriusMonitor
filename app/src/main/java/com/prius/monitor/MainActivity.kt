@@ -44,7 +44,7 @@ class MainActivity : Activity() {
     private var pollJob: Job? = null
 
     private val prefs by lazy { getSharedPreferences("prius", Context.MODE_PRIVATE) }
-    private val modes = listOf("Bluetooth adapter", "Wi-Fi adapter", "USB adapter", "Demo (no car)")
+    private val modes = listOf("Bluetooth adapter", "Bluetooth LE / MUCAR", "Wi-Fi adapter", "USB adapter", "Demo (no car)")
 
     // views
     private lateinit var modeSpinner: Spinner
@@ -130,7 +130,7 @@ class MainActivity : Activity() {
                 override fun getDropDownView(p: Int, v: View?, g: ViewGroup) =
                     (super.getDropDownView(p, v, g) as TextView).apply { setTextColor(ink); setBackgroundColor(panel); textSize = 18f; setPadding(dp(16), dp(14), dp(16), dp(14)) }
             }
-            setSelection(prefs.getInt("mode2", 0))
+            setSelection(prefs.getInt("mode3", 0))
             background = rounded(panel, 10)
             setPadding(dp(12), 0, dp(12), 0)
         }
@@ -256,12 +256,13 @@ class MainActivity : Activity() {
 
     private fun connect() {
         val mode = modeSpinner.selectedItemPosition
-        prefs.edit().putInt("mode2", mode).apply()
+        prefs.edit().putInt("mode3", mode).apply()
         when (mode) {
             0 -> pickBluetooth()
-            1 -> askWifi()
-            2 -> askUsb()
-            3 -> startConnection(DemoTransport())
+            1 -> scanBle()
+            2 -> askWifi()
+            3 -> askUsb()
+            4 -> startConnection(DemoTransport())
         }
     }
 
@@ -309,9 +310,61 @@ class MainActivity : Activity() {
             .setItems(names) { _, i -> startConnection(BluetoothTransport(devices[i])) }.show()
     }
 
+    // ---- Bluetooth LE (MUCAR BT200 Max and other BLE adapters) ----
+
+    @SuppressLint("MissingPermission")
+    private fun scanBle() {
+        val needed = if (Build.VERSION.SDK_INT >= 31)
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 23 && needed.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+            requestPermissions(needed, 8); return
+        }
+        val bt = BluetoothAdapter.getDefaultAdapter()
+        if (bt == null || !bt.isEnabled) { toast("Turn on Bluetooth first."); return }
+        val scanner = bt.bluetoothLeScanner ?: run { toast("This screen does not support Bluetooth LE scanning."); return }
+
+        val found = LinkedHashMap<String, Pair<android.bluetooth.BluetoothDevice, String>>()
+        val cb = object : android.bluetooth.le.ScanCallback() {
+            override fun onScanResult(type: Int, r: android.bluetooth.le.ScanResult) {
+                val n = r.scanRecord?.deviceName ?: r.device.name ?: ""
+                found[r.device.address] = r.device to n
+            }
+            override fun onScanFailed(code: Int) { log("Bluetooth LE scan failed (code $code)") }
+        }
+        val searching = AlertDialog.Builder(this).setTitle("Searching for Bluetooth LE adapters")
+            .setMessage("Plug the adapter in and switch the car ON. Make sure the MUCAR app is closed so it isn't connected to the adapter.\n\nSearching for 10 seconds…")
+            .setCancelable(false).show()
+        try { scanner.startScan(cb) } catch (e: Exception) { searching.dismiss(); toast("Scan failed: ${e.message}"); return }
+        android.os.Handler(mainLooper).postDelayed({
+            try { scanner.stopScan(cb) } catch (_: Exception) {}
+            searching.dismiss()
+            val obdWords = listOf("MUCAR", "BT200", "OBD", "ELM", "LINK", "VGATE", "ICAR", "THINK", "CAR")
+            val list = found.values.sortedWith(compareBy<Pair<android.bluetooth.BluetoothDevice, String>>(
+                { (_, n) -> if (obdWords.any { n.uppercase().contains(it) }) 0 else if (n.isNotEmpty()) 1 else 2 },
+                { (_, n) -> n }))
+            log("Bluetooth LE scan: ${list.size} device(s): " + list.joinToString { (d, n) -> "${n.ifEmpty { "unnamed" }} ${d.address}" })
+            if (list.isEmpty()) {
+                AlertDialog.Builder(this).setTitle("No Bluetooth LE devices found")
+                    .setMessage("Check the adapter is plugged in and the car is ON." +
+                        (if (Build.VERSION.SDK_INT <= 30) " On this Android version, Location must also be switched ON for Bluetooth LE scanning." else ""))
+                    .setPositiveButton("OK", null).show()
+                return@postDelayed
+            }
+            val labels = list.map { (d, n) -> n.ifEmpty { "Unnamed device" } + "   " + d.address }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Choose your OBD2 adapter")
+                .setItems(labels) { _, i -> startConnection(BleTransport(applicationContext, list[i].first)) }
+                .setNegativeButton("Cancel", null).show()
+        }, 10_000)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 7 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) pickBluetooth()
+        if (requestCode == 8) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) scanBle()
+            else toast("Bluetooth LE needs the Nearby devices / Location permission to find the adapter.")
+        }
     }
 
     private fun startConnection(t: Transport) {
@@ -330,7 +383,8 @@ class MainActivity : Activity() {
                 demoBanner.visibility = if (t is DemoTransport) View.VISIBLE else View.GONE
                 refreshSystems()
                 connectBtn.text = "Disconnect"
-                log("Connected via ${t.name} ($version)")
+                log("Connected via ${t.name} ($version), protocol ${elm?.protocol}")
+                if (t is BleTransport) log(t.profile + "Data channel:\n" + t.channel)
                 startPolling()
             } catch (e: UsbPermissionNeeded) {
                 withContext(Dispatchers.IO) { t.close() }
@@ -339,6 +393,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 withContext(Dispatchers.IO) { t.close() }
                 setStatus("Connection failed", bad)
+                log("Connection failed: ${e.message}")
                 AlertDialog.Builder(this@MainActivity).setTitle("Could not connect")
                     .setMessage(e.message ?: e.toString()).setPositiveButton("OK", null).show()
             } finally {
@@ -583,7 +638,7 @@ class MainActivity : Activity() {
                 r.answered -> ok.first + " — fault codes readable" to accent
                 else -> "No reply — needs Toyota-specific setup" to warn
             }
-            rows += Triple(m.name, "Fault codes (wheel speed sensors, brake actuator, airbag, steering).", st)
+            rows += Triple(m.name, m.detail, st)
         }
         rows += listOf(
             Triple("Hybrid battery blocks", "Voltage, temperature and resistance of each block; cooling fan.", enhanced),
@@ -613,7 +668,8 @@ class MainActivity : Activity() {
             try {
                 val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
                 val body = withContext(Dispatchers.IO) { e.vehicleReport() }
-                val head = "PriusMonitor Pro vehicle report · $stamp\nConnection: ${transport?.name} · protocol ${e.protocol}\n" +
+                val ble = (transport as? BleTransport)?.let { it.profile + "Data channel:\n" + it.channel + "\n" } ?: ""
+                val head = "PriusMonitor Pro vehicle report · $stamp\nConnection: ${transport?.name} · protocol ${e.protocol}\n" + ble +
                     (if (transport is DemoTransport) "DEMO — not a real car\n" else "") + "\n"
                 lastReport = head + body
                 log(lastReport)
