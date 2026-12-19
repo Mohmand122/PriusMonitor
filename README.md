@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.5.0
+# PriusMonitor Pro — 0.6.0
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,20 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.6.0 — Fuel and Service
+
+**Fuel tab** — independent of the Prius's own (optimistic) display:
+- Fuel flow from the mass air flow sensor (PID 10) ÷ air-fuel ratio, corrected by commanded lambda (PID 44) and fuel trims (PIDs 06/07); engine fuel rate (PID 5E) as fallback; zero when the engine is stopped (electric driving).
+- Distance from road speed (PID 0D) integrated over time. Speed, RPM and airflow are now read every polling cycle; other readings take turns, so integration stays accurate.
+- km/L now, fuel flow, trip km/L, distance, fuel, electric-driving share, trip time; since-fill-up totals.
+- **Fill-up**: litres (tank filled to full) and odometer → true km/L from the pump and odometer. When the app saw ≥90% of that driving, it rescales its fuel calculation to match the pump.
+- **Calibrate distance** against a known distance. Trip CSV now includes air flow, fuel flow and km/L.
+
+**Service tab** — the car has no sensors for oil condition, brake fluid or coolant age, so:
+- Service reminders for 14 items (oil, filters, hybrid battery fan, brake fluid, brakes, tyres, engine and inverter coolant, EGR clean, plugs, transaxle fluid, 12V battery, wipers), with editable km/month intervals set for hot, dusty conditions. Status: OK / Due soon / Overdue / Not set.
+- Odometer estimate = last entered odometer (or fill-up) + distance measured since.
+- Live health checks: 12V charging voltage, coolant temperature (overheating, thermostat stuck open), fuel trims (lean/rich), hybrid battery charge.
 
 ## New in 0.5.0 — Bluetooth LE / MUCAR BT200 Max
 
@@ -64,6 +78,8 @@ app/src/main/java/com/prius/monitor/
   Obd.kt            readings, Toyota module list, fault-code decoding and descriptions
   Transports.kt     Bluetooth Classic, Wi-Fi, USB and Demo connections
   BleTransport.kt   Bluetooth LE connection: GATT profile, channel detection, notifications
+  Fuel.kt           fuel flow, distance, trip and fill-up totals, calibration
+  Maintenance.kt    service items, intervals, odometer tracking, due status
 ```
 
 Build locally: open in Android Studio (JDK 17), sync Gradle, Build → Build APK(s).

@@ -56,6 +56,19 @@ class MainActivity : Activity() {
     private lateinit var consoleView: View
     private val tabButtons = mutableListOf<Button>()
     private lateinit var demoBanner: TextView
+    private lateinit var fuelView: View
+    private val fuel by lazy { FuelTracker(getSharedPreferences("fuel", Context.MODE_PRIVATE)) }
+    private val fuelValues = mutableMapOf<String, TextView>()
+    private lateinit var fuelInfo: TextView
+    private lateinit var fuelHistory: TextView
+    private lateinit var serviceView: View
+    private lateinit var serviceList: LinearLayout
+    private lateinit var odoText: TextView
+    private lateinit var healthText: TextView
+    private val maint by lazy { Maintenance(getSharedPreferences("service", Context.MODE_PRIVATE)) { fuel.lifetimeKm } }
+    private var coolantMax: Double? = null
+    private var voltMin: Double? = null
+    private var lastServiceRefresh = 0L
     private lateinit var systemsView: View
     private lateinit var systemsList: LinearLayout
     private val moduleStatus = mutableMapOf<String, ModuleResult>()
@@ -147,7 +160,7 @@ class MainActivity : Activity() {
 
         // --- tabs
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Live data", "Faults", "Systems", "Console").forEachIndexed { i, name ->
+        listOf("Live data", "Fuel", "Service", "Faults", "Systems", "Console").forEachIndexed { i, name ->
             val b = button(name) { showTab(i) }
             tabButtons += b
             tabs.addView(b, lp(0, weight = 1f))
@@ -157,13 +170,14 @@ class MainActivity : Activity() {
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        liveView = buildLive(); faultView = buildFaults(); systemsView = buildSystems(); consoleView = buildConsole()
-        listOf(liveView, faultView, systemsView, consoleView).forEach { content.addView(it) }
+        liveView = buildLive(); fuelView = buildFuel(); serviceView = buildService(); faultView = buildFaults(); systemsView = buildSystems(); consoleView = buildConsole()
+        listOf(liveView, fuelView, serviceView, faultView, systemsView, consoleView).forEach { content.addView(it) }
         return root
     }
 
     private fun showTab(i: Int) {
-        listOf(liveView, faultView, systemsView, consoleView).forEachIndexed { j, v -> v.visibility = if (i == j) View.VISIBLE else View.GONE }
+        if (i == 2) refreshService()
+        listOf(liveView, fuelView, serviceView, faultView, systemsView, consoleView).forEachIndexed { j, v -> v.visibility = if (i == j) View.VISIBLE else View.GONE }
         tabButtons.forEachIndexed { j, b -> b.background = rounded(if (i == j) Color.parseColor("#2A3439") else panel, 10) }
     }
 
@@ -411,6 +425,7 @@ class MainActivity : Activity() {
 
     private fun disconnect() {
         pollJob?.cancel(); pollJob = null
+        fuel.pause()
         stopRecording()
         val t = transport
         transport = null; elm = null
@@ -438,21 +453,33 @@ class MainActivity : Activity() {
         pollJob?.cancel()
         pollJob = scope.launch {
             val misses = mutableMapOf<String, Int>()
+            // Speed, RPM and fuel flow every cycle (for accurate distance and fuel);
+            // the other readings take turns, two per cycle.
+            val fastCodes = setOf("0D", "0C")
+            val fast = Obd.livePids.filter { it.code in fastCodes } + listOf(Obd.maf, Obd.fuelRate)
+            val slow = Obd.livePids.filter { it.code !in fastCodes } + listOf(Obd.lambda, Obd.stft, Obd.ltft)
+            var turn = 0
+            suspend fun readOne(e: Elm327, p: Pid): Boolean {
+                if ((misses[p.code] ?: 0) >= 3) { latest[p.code] = null; return true } // not supported: stop asking
+                val v = try {
+                    withContext(Dispatchers.IO) { e.readPid(p) }
+                } catch (ex: CancellationException) { throw ex
+                } catch (ex: Exception) { lostConnection(ex); return false }
+                if (v == null) misses[p.code] = (misses[p.code] ?: 0) + 1 else misses[p.code] = 0
+                latest[p.code] = v
+                tileValues[p.code]?.text = v?.let { format(it, p.decimals) } ?: "—"
+                colourTile(p.code, v)
+                return true
+            }
             while (isActive) {
                 val e = elm ?: break
-                for (p in Obd.livePids) {
-                    if ((misses[p.code] ?: 0) >= 3) continue // car doesn't support it; stop asking
-                    val v = try {
-                        withContext(Dispatchers.IO) { e.readPid(p) }
-                    } catch (ex: CancellationException) { throw ex
-                    } catch (ex: Exception) { lostConnection(ex); return@launch }
-                    if (v == null) misses[p.code] = (misses[p.code] ?: 0) + 1 else misses[p.code] = 0
-                    latest[p.code] = v
-                    tileValues[p.code]?.text = v?.let { format(it, p.decimals) } ?: "—"
-                    colourTile(p.code, v)
-                }
+                for (p in fast) if (!readOne(e, p)) return@launch
+                repeat(2) { if (!readOne(e, slow[turn++ % slow.size])) return@launch }
+                fuel.update(System.currentTimeMillis(), latest["0D"], latest["0C"], latest["10"],
+                    latest["44"], latest["06"], latest["07"], latest["5E"])
+                updateFuelView()
                 writeLogRow()
-                delay(200)
+                delay(50)
             }
         }
     }
@@ -484,7 +511,7 @@ class MainActivity : Activity() {
             val name = "trip_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()) + ".csv"
             val f = File(dir, name)
             val w = FileWriter(f)
-            w.write("time," + Obd.livePids.joinToString(",") { "${it.name} (${it.unit})" } + "\n")
+            w.write("time," + Obd.livePids.joinToString(",") { "${it.name} (${it.unit})" } + ",Air flow (g/s),Fuel flow (L/h),km/L now\n")
             logWriter = w; logFile = f; logRows = 0
             recordBtn.text = "■ Stop recording"; recordBtn.background = rounded(bad, 10)
             recordInfo.text = "Recording to ${f.absolutePath}"
@@ -495,7 +522,9 @@ class MainActivity : Activity() {
         val w = logWriter ?: return
         try {
             val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            w.write(time + "," + Obd.livePids.joinToString(",") { p -> latest[p.code]?.let { format(it, maxOf(p.decimals, 1)) } ?: "" } + "\n")
+            w.write(time + "," + Obd.livePids.joinToString(",") { p -> latest[p.code]?.let { format(it, maxOf(p.decimals, 1)) } ?: "" } +
+                "," + (latest["10"]?.let { format(it, 2) } ?: "") + "," + (fuel.litresPerHour?.let { format(it, 2) } ?: "") +
+                "," + (fuel.kmPerLitreNow?.let { format(it, 1) } ?: "") + "\n")
             logRows++
             if (logRows % 10 == 0) { w.flush(); recordInfo.text = "Recording · $logRows rows · ${logFile?.name}" }
         } catch (_: Exception) {}
@@ -690,5 +719,234 @@ class MainActivity : Activity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("PriusMonitor report", lastReport))
         toast("Report copied. Paste it into a message to send it.")
+    }
+
+    // =====================================================================
+    // Fuel
+    // =====================================================================
+
+    private fun numberInput(hint: String, value: String = "") = EditText(this).apply {
+        this.hint = hint; setText(value); textSize = 18f
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+    }
+
+    private fun dialogBox(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); views.forEach { addView(it) }
+    }
+
+    private fun buildFuel(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tiles = listOf(
+            "now" to "km/L now", "flow" to "Fuel flow L/h", "trip" to "Trip km/L",
+            "tripkm" to "Trip distance km", "tripl" to "Trip fuel L", "ev" to "Electric driving %",
+            "fill" to "Since fill-up km/L", "fillkm" to "Since fill-up km", "filll" to "Since fill-up fuel L", "time" to "Trip time",
+        )
+        var row: LinearLayout? = null
+        tiles.forEachIndexed { i, (key, label) ->
+            if (i % 5 == 0) { row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; col.addView(row) }
+            val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(panel); setPadding(dp(14), dp(10), dp(14), dp(12)) }
+            tile.addView(text(label, 15f, muted))
+            val v = text("—", 34f, if (key == "now" || key == "fill") accent else ink, true)
+            fuelValues[key] = v; tile.addView(v)
+            row!!.addView(tile, lp(0, weight = 1f, margin = 5))
+        }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bar.addView(button("Fill-up", accent) { askFillUp() }, lp())
+        bar.addView(button("Reset trip") {
+            AlertDialog.Builder(this).setTitle("Reset trip?").setMessage("Sets trip distance, fuel and time to zero. Fill-up figures and calibration are kept.")
+                .setPositiveButton("Reset") { _, _ -> fuel.resetTrip(); updateFuelView() }.setNegativeButton("Cancel", null).show()
+        }, lp())
+        bar.addView(button("Calibrate distance") { askDistance() }, lp())
+        col.addView(bar)
+        fuelInfo = text("", 14f, muted); col.addView(fuelInfo, lp())
+        col.addView(text(
+            "How it works: fuel is calculated from the engine's airflow sensor, and distance from road speed — not from the Prius display. " +
+            "For real accuracy, fill the tank to full and press Fill-up with the litres and odometer each time. From the second fill-up, " +
+            "the app shows your true km/L and corrects itself, as long as it was connected for most of the driving in between.", 14f, muted), lp())
+        col.addView(text("Fill-up history", 18f, ink, true), lp())
+        fuelHistory = text("", 15f, ink); col.addView(fuelHistory, lp())
+        updateFuelView()
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun updateFuelView() {
+        if (!::fuelInfo.isInitialized) return
+        fun f(v: Double?, d: Int = 1) = v?.let { format(it, d) } ?: "—"
+        val moving = (latest["0D"] ?: 0.0) > 3
+        fuelValues["now"]?.text = when {
+            elm == null -> "—"
+            moving && fuel.litresPerHour == 0.0 -> "EV"
+            else -> f(fuel.kmPerLitreNow)
+        }
+        fuelValues["flow"]?.text = f(fuel.litresPerHour, 2)
+        fuelValues["trip"]?.text = f(fuel.tripKmPerLitre)
+        fuelValues["tripkm"]?.text = f(fuel.tripKm)
+        fuelValues["tripl"]?.text = f(fuel.tripLitres, 2)
+        fuelValues["ev"]?.text = f(fuel.evShare, 0)
+        fuelValues["fill"]?.text = f(fuel.fillKmPerLitre)
+        fuelValues["fillkm"]?.text = f(fuel.fillKm)
+        fuelValues["filll"]?.text = f(fuel.fillLitres, 2)
+        val sec = fuel.tripSeconds.toLong()
+        fuelValues["time"]?.text = String.format(Locale.US, "%d:%02d", sec / 3600, (sec % 3600) / 60)
+        fuelInfo.text = "Fuel source: ${if (elm == null) "not connected" else fuel.source} · " +
+            "fuel calibration ${format((fuel.fuelCorrection - 1) * 100, 1)}% · distance calibration ${format((fuel.distanceCorrection - 1) * 100, 1)}%"
+        fuelHistory.text = fuel.history.joinToString("\n").ifEmpty { "No fill-ups recorded yet." }
+
+        // health tracking for the Service tab
+        latest["05"]?.let { c -> coolantMax = maxOf(coolantMax ?: c, c) }
+        latest["42"]?.let { v -> if ((latest["0C"] ?: 0.0) >= 0 && v > 5) voltMin = minOf(voltMin ?: v, v) }
+        if (::healthText.isInitialized && serviceView.visibility == View.VISIBLE) {
+            healthText.text = healthReport()
+            if (System.currentTimeMillis() - lastServiceRefresh > 30_000) refreshService()
+        }
+    }
+
+    private fun askFillUp() {
+        val litres = numberInput("Litres added (tank filled to full)")
+        val odo = numberInput("Odometer (km)", maint.odometer?.let { Math.round(it).toString() } ?: "")
+        AlertDialog.Builder(this).setTitle("Fill-up")
+            .setView(dialogBox(TextView(this).apply { text = "Fill the tank to full (until the pump clicks off), then enter:" }, litres, odo))
+            .setPositiveButton("Save") { _, _ ->
+                val l = litres.text.toString().toDoubleOrNull()
+                val o = odo.text.toString().toDoubleOrNull()
+                if (l == null || o == null || l <= 0 || o <= 0) { toast("Enter both the litres and the odometer."); return@setPositiveButton }
+                val msg = fuel.fillUp(l, o)
+                maint.setOdometer(o)
+                updateFuelView(); refreshService()
+                AlertDialog.Builder(this).setTitle("Fill-up saved").setMessage(msg).setPositiveButton("OK", null).show()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun askDistance() {
+        val real = numberInput("Real distance (km)")
+        AlertDialog.Builder(this).setTitle("Calibrate distance")
+            .setView(dialogBox(TextView(this).apply {
+                text = "Press Reset trip, drive a distance you know exactly (for example between motorway kilometre markers, at least 10 km), then enter it here.\n\nApp measured: ${format(fuel.tripKm, 2)} km"
+            }, real))
+            .setPositiveButton("Calibrate") { _, _ ->
+                val r = real.text.toString().toDoubleOrNull() ?: return@setPositiveButton
+                toast(fuel.calibrateDistance(r)); updateFuelView()
+            }
+            .setNeutralButton("Reset calibration") { _, _ -> fuel.resetCalibration(); updateFuelView(); toast("Calibration reset.") }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    // =====================================================================
+    // Service: maintenance reminders and health checks
+    // =====================================================================
+
+    private fun buildService(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(button("Update odometer", accent) { askOdometer() }, lp())
+        odoText = text("", 17f, ink, true); bar.addView(odoText, lp(0, weight = 1f))
+        col.addView(bar)
+
+        col.addView(text("Health checks (live, while connected)", 19f, ink, true), lp())
+        healthText = text("", 16f, ink).apply { background = rounded(panel); setPadding(dp(16), dp(12), dp(16), dp(12)) }
+        col.addView(healthText, lp(ViewGroup.LayoutParams.MATCH_PARENT))
+
+        col.addView(text("Service reminders — tap an item to record a service or change its interval", 19f, ink, true), lp())
+        serviceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(serviceList)
+        col.addView(text(
+            "The Prius has no sensors for oil condition, brake fluid or coolant age, so these reminders work from your odometer and the calendar. " +
+            "Default intervals are for hot, dusty conditions; check them against your owner's manual or workshop and adjust. " +
+            "Also check fluid levels by eye once a month: engine oil (dipstick), engine and inverter coolant, brake fluid and washer fluid.", 14f, muted), lp())
+        refreshService()
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun healthReport(): String {
+        if (elm == null) return "Connect to the car to check the 12V battery, cooling system and engine fuel mixture."
+        val lines = mutableListOf<String>()
+        val v = latest["42"]; val rpm = latest["0C"]
+        lines += when {
+            v == null -> "12V battery: no reading."
+            v < 12.0 -> "12V battery: ${format(v, 1)} V — LOW. Have the 12V battery tested soon."
+            v < 13.2 -> "12V battery: ${format(v, 1)} V — charging looks weak (normal when READY is 13.5–14.8 V)."
+            v > 15.0 -> "12V battery: ${format(v, 1)} V — too high; have the charging system checked."
+            else -> "12V battery: ${format(v, 1)} V — OK."
+        }
+        val c = latest["05"]; val cm = coolantMax
+        lines += when {
+            c == null -> "Coolant: no reading."
+            cm != null && cm >= 105 -> "Coolant: reached ${format(cm, 0)} °C — OVERHEATING. Stop safely and check the coolant level when cool."
+            rpm != null && rpm > 0 && fuel.tripSeconds > 1200 && (cm ?: 0.0) < 70 -> "Coolant: only ${format(cm ?: 0.0, 0)} °C after 20 minutes — the thermostat may be stuck open (code P0128)."
+            else -> "Coolant: ${format(c, 0)} °C now, highest ${format(cm ?: c, 0)} °C this session — OK (warm engine 80–100 °C)."
+        }
+        val st = latest["06"]; val lt = latest["07"]
+        if (st != null || lt != null) {
+            val total = (st ?: 0.0) + (lt ?: 0.0)
+            lines += when {
+                total > 15 -> "Fuel mixture: trims +${format(total, 0)}% — engine is running lean. Possible air leak, dirty airflow sensor or weak fuel supply."
+                total < -15 -> "Fuel mixture: trims ${format(total, 0)}% — engine is running rich. Possible leaking injector or sensor fault."
+                else -> "Fuel mixture: trims ${if (total >= 0) "+" else ""}${format(total, 0)}% — OK (within ±15%)."
+            }
+        } else lines += "Fuel mixture: shows once the engine has run."
+        latest["5B"]?.let { b ->
+            lines += if (b < 20) "Hybrid battery charge: ${format(b, 0)}% — low. If it stays low while driving, have the hybrid battery checked." else "Hybrid battery charge: ${format(b, 0)}% — normal range."
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun refreshService() {
+        if (!::serviceList.isInitialized) return
+        lastServiceRefresh = System.currentTimeMillis()
+        odoText.text = maint.odometer?.let { "Odometer about ${String.format(Locale.US, "%,d", Math.round(it))} km" }
+            ?: "Enter your odometer to start tracking"
+        healthText.text = healthReport()
+        serviceList.removeAllViews()
+        val order = listOf(Due.OVERDUE, Due.SOON, Due.UNKNOWN, Due.OK)
+        for (st in maint.items.map { maint.status(it) }.sortedBy { order.indexOf(it.due) }) {
+            val (label, colour) = when (st.due) {
+                Due.OVERDUE -> "OVERDUE" to bad
+                Due.SOON -> "DUE SOON" to warn
+                Due.OK -> "OK" to accent
+                Due.UNKNOWN -> "NOT SET" to muted
+            }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; background = rounded(panel); setPadding(dp(16), dp(10), dp(16), dp(10)); gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener { editService(st.item) }
+            }
+            val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            left.addView(text(st.item.name, 18f, ink, true))
+            val every = listOfNotNull(
+                st.intervalKm.takeIf { it > 0 }?.let { String.format(Locale.US, "%,d km", it) },
+                st.intervalMonths.takeIf { it > 0 }?.let { "$it months" }).joinToString(" or ")
+            left.addView(text("Every $every · ${st.text}", 14f, muted))
+            card.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(text(label, 17f, colour, true))
+            serviceList.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
+        }
+    }
+
+    private fun askOdometer() {
+        val odo = numberInput("Odometer (km)", maint.odometer?.let { Math.round(it).toString() } ?: "")
+        AlertDialog.Builder(this).setTitle("Odometer")
+            .setView(dialogBox(TextView(this).apply { text = "Enter the reading from the dashboard. The app then adds the distance it measures while connected; update it now and then to stay exact." }, odo))
+            .setPositiveButton("Save") { _, _ ->
+                odo.text.toString().toDoubleOrNull()?.let { maint.setOdometer(it); refreshService() }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun editService(item: ServiceItem) {
+        val km = numberInput("Done at odometer (km)", (maint.lastDoneKm(item) ?: maint.odometer)?.let { Math.round(it).toString() } ?: "")
+        val daysAgo = numberInput("How many days ago (0 = today)", maint.lastDoneTime(item)?.let { ((System.currentTimeMillis() - it) / 86_400_000).toString() } ?: "0")
+        val ikm = numberInput("Interval km (0 = none)", maint.intervalKm(item).toString())
+        val imo = numberInput("Interval months (0 = none)", maint.intervalMonths(item).toString())
+        AlertDialog.Builder(this).setTitle(item.name)
+            .setView(ScrollView(this).apply { addView(dialogBox(
+                TextView(this@MainActivity).apply { text = item.note.ifEmpty { "Record when this was last done." } },
+                TextView(this@MainActivity).apply { text = "\nLast done" }, km, daysAgo,
+                TextView(this@MainActivity).apply { text = "\nRepeat every" }, ikm, imo)) })
+            .setPositiveButton("Save") { _, _ ->
+                val k = km.text.toString().toDoubleOrNull()
+                val d = daysAgo.text.toString().toDoubleOrNull() ?: 0.0
+                if (k != null) maint.markDone(item, k, System.currentTimeMillis() - (d * 86_400_000).toLong())
+                maint.setInterval(item, ikm.text.toString().toIntOrNull() ?: maint.intervalKm(item), imo.text.toString().toIntOrNull() ?: maint.intervalMonths(item))
+                refreshService()
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 }

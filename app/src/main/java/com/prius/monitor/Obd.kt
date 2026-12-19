@@ -44,6 +44,13 @@ object Obd {
         Pid("2F", "Fuel level", "%", 1) { it[0] * 100 / 255.0 },
     )
 
+    /** Readings used for fuel measurement (not shown as tiles). */
+    val maf = Pid("10", "Air flow", "g/s", 2, 2) { (it[0] * 256 + it[1]) / 100.0 }
+    val fuelRate = Pid("5E", "Fuel rate", "L/h", 2, 2) { (it[0] * 256 + it[1]) / 20.0 }
+    val lambda = Pid("44", "Commanded lambda", "", 2, 3) { 2.0 * (it[0] * 256 + it[1]) / 65536 }
+    val stft = Pid("06", "Short-term fuel trim", "%", 1, 1) { (it[0] - 128) * 100 / 128.0 }
+    val ltft = Pid("07", "Long-term fuel trim", "%", 1, 1) { (it[0] - 128) * 100 / 128.0 }
+
     /** Which control unit answered, by its CAN reply address (2014 Prius). */
     fun ecuName(header: String): String = when (header.uppercase()) {
         "7E8" -> "Engine"

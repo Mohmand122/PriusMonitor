@@ -187,6 +187,11 @@ class DemoTransport : Transport {
             "010F" -> frame("7E8", 0x41, 0x0F, 40 + 34)
             "0146" -> frame("7E8", 0x41, 0x46, 40 + 29)
             "012F" -> "NO DATA"
+            "0110" -> { val g = if (engineOn) (300 + 900 * Math.abs(Math.sin(s / 4))).toInt() else 0; frame("7E8", 0x41, 0x10, g shr 8, g and 0xFF) }
+            "0144" -> frame("7E8", 0x41, 0x44, 0x80, 0x00)
+            "0106" -> frame("7E8", 0x41, 0x06, 130)
+            "0107" -> frame("7E8", 0x41, 0x07, 126)
+            "015E" -> "NO DATA"
             "03" -> if (codesCleared) frame("7E8", 0x43, 0x00)
                     else frame("7E8", 0x43, 0x01, 0x04, 0x01) + "\r" + frame("7EA", 0x43, 0x01, 0x0A, 0x93)
             "07" -> frame("7E8", 0x47, 0x00)
