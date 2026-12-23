@@ -175,6 +175,72 @@ class Elm327(private val transport: Transport) {
      * Ask the ECU to leave a gap between the frames of a long reply. Bluetooth LE adapters
      * can drop frames when an ECU sends them back to back.
      */
+    /**
+     * Deep scan — read-only. Finds the car's control modules and records every Toyota data
+     * block they return, so new readings can be decoded later. Only these requests are sent:
+     * standard OBD modes 01 and 09; 3E (tester present: "are you there?"); 21 (read data by
+     * local identifier) and 1A (read ECU identification). Nothing is written, cleared,
+     * reset or actuated, and no diagnostic session is changed. Takes about 4–6 minutes.
+     */
+    fun deepScan(progress: (String) -> Unit): String = synchronized(lock) {
+        val sb = StringBuilder()
+        fun hex(d: IntArray) = d.joinToString("") { "%02X".format(it) }
+        try {
+            progress("Deep scan 1/3: extra standard data…")
+            sb.append("== Extra standard data ==\n")
+            for (c in listOf("0160", "0180", "01A0", "0900", "0906", "0908")) {
+                val r = command(c, 5000).replace("\r", " | ").replace("\n", " | ").trim()
+                sb.append(c.padEnd(6)).append(" → ").append(r.ifBlank { "(no reply)" }).append('\n')
+            }
+
+            progress("Deep scan 2/3: looking for control modules (700–7F7)…")
+            command("ATST19") // wait at most 100 ms for a module, to keep the scan short
+            command("ATCF700"); command("ATCM700") // accept any reply in 700–7FF
+            val found = sortedMapOf<Int, String>() // request id → reply header
+            sb.append("\n== Modules answering tester-present (3E 00) ==\n")
+            for (id in 0x700..0x7F7) {
+                if (id == 0x7DF) continue // broadcast address, not a module
+                if (id % 0x20 == 0) progress("Modules: checking %03X… found %d".format(id, found.size))
+                command("ATSH%03X".format(id))
+                for ((h, d) in parse(command("3E00", 1500))) {
+                    if (d.isEmpty()) continue
+                    found[id] = h
+                    sb.append("%03X → %s : %s%s\n".format(id, h, hex(d), if (d[0] == 0x7F) " (refused, but present)" else ""))
+                }
+            }
+            if (found.isEmpty()) sb.append("(none answered)\n")
+            command("ATCRA"); command("ATAR")
+
+            // Always include the modules already known to answer, even if 3E was ignored.
+            val targets = linkedMapOf(0x7E0 to "7E8", 0x7E2 to "7EA", 0x7B0 to "7B8")
+            found.forEach { (id, h) -> targets.putIfAbsent(id, h) }
+            var n = 0
+            for ((id, reply) in targets) {
+                n++
+                val req = "%03X".format(id)
+                sb.append("\n== Module $req → $reply ==\n")
+                command("ATSH$req"); command("ATCRA$reply"); pace(req)
+                for (c in listOf("1A80", "1A87", "1A88", "1A8A", "1A90", "1A9A", "1A9B")) {
+                    val d = request(c, 1500)[reply]
+                    if (d != null && d.isNotEmpty() && d[0] == 0x5A) sb.append("$c → ${hex(d)}\n")
+                }
+                var positives = 0
+                for (pid in 0x01..0xFF) {
+                    if (pid % 0x20 == 1) progress("Deep scan 3/3: module $req ($n of ${targets.size}), data block %02X…".format(pid))
+                    val d = request("21%02X".format(pid), 1500)[reply] ?: continue
+                    if (d.size >= 2 && d[0] == 0x61) { positives++; sb.append("21%02X → %s\n".format(pid, hex(d))) }
+                }
+                if (positives == 0) sb.append("(no mode 21 data blocks)\n")
+                command("ATFCSM0"); command("ATCRA")
+            }
+            progress("Deep scan finished.")
+        } finally {
+            command("ATST32")
+            restoreDefaults()
+        }
+        sb.toString()
+    }
+
     private fun pace(requestHeader: String) {
         command("ATFCSH$requestHeader")
         command("ATFCSD300008") // clear to send, no block limit, 8 ms between frames

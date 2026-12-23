@@ -284,6 +284,8 @@ class MainActivity : Activity() {
         val reportBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         reportBar.addView(button("Vehicle report", accent) { runReport() }, lp())
         reportBar.addView(button("Copy report") { copyReport() }, lp())
+        reportBar.addView(button("Deep scan") { confirmDeepScan() }, lp())
+        reportBar.addView(button("Share report") { shareReport() }, lp())
         reportBar.addView(text("Read-only check of your adapter, car and Toyota modules. Send the report to add Toyota-specific data for your car.", 13f, muted), lp(0, weight = 1f))
         col.addView(reportBar)
         consoleLog = text("Send raw ELM327 / OBD2 commands. Useful for testing Prius-specific readings.\n", 14f, ink).apply {
@@ -1068,6 +1070,60 @@ class MainActivity : Activity() {
                 spread > 0.3 && v == mn -> if (spread > 0.6) bad else warn
                 else -> ink
             })
+        }
+    }
+
+    // ---- deep scan & sharing ----
+
+    private fun confirmDeepScan() {
+        if (elm == null) { toast("Connect first."); return }
+        AlertDialog.Builder(this).setTitle("Deep scan (read-only)")
+            .setMessage("The app asks every computer in the car which data it can provide and records the answers, so new readings can be added to the app.\n\n" +
+                "It only reads: nothing is changed, cleared or switched on.\n\n" +
+                "Takes about 4–6 minutes. Park, keep the car in READY, and don't leave this screen. Live data pauses during the scan.")
+            .setPositiveButton("Start") { _, _ -> runDeepScan() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun runDeepScan() {
+        val e = elm ?: return
+        showTab(5)
+        log("\nDeep scan started…")
+        scope.launch {
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+                val body = withContext(Dispatchers.IO) { e.deepScan { msg -> runOnUiThread { setStatus(msg, warn) } } }
+                lastReport = "PriusMonitor Pro deep scan · $stamp\nConnection: ${transport?.name} · protocol ${e.protocol}\n" +
+                    "RPM ${latest["0C"]?.let { format(it, 0) } ?: "?"} · coolant ${latest["05"]?.let { format(it, 0) } ?: "?"} °C · " +
+                    "speed ${latest["0D"]?.let { format(it, 0) } ?: "?"} km/h · hybrid charge ${latest["5B"]?.let { format(it, 0) } ?: "?"}%\n\n" + body
+                log(lastReport)
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val dir = File(getExternalFilesDir(null), "reports").apply { mkdirs() }
+                        File(dir, "deepscan_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()) + ".txt")
+                            .apply { writeText(lastReport) }.absolutePath
+                    } catch (_: Exception) { null }
+                }
+                log("Deep scan saved: ${saved ?: "(could not save file)"}\nPress Share report to send it to your phone, then send it to Claude.")
+                setStatus("Connected · ${transport?.name} · deep scan done", accent)
+            } catch (ex: Exception) {
+                log("Deep scan stopped: ${ex.message}")
+                setStatus("Deep scan stopped", bad)
+            }
+        }
+    }
+
+    private fun shareReport() {
+        if (lastReport.isEmpty()) { toast("Run Vehicle report or Deep scan first."); return }
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "PriusMonitor Pro report")
+                putExtra(Intent.EXTRA_TEXT, lastReport)
+            }
+            startActivity(Intent.createChooser(send, "Send report with…"))
+        } catch (ex: Exception) {
+            toast("No app available to share. Use Copy report instead.")
         }
     }
 }

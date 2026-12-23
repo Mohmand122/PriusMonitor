@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.8.0
+# PriusMonitor Pro — 0.9.0
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,12 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.9.0 — Deep scan and Share report
+
+- **Deep scan** (Console, ~4–6 min, read-only): extra standard data (0160/0180/01A0, 0900/0906/0908); module discovery by tester-present (3E 00) on 700–7F7 with a 700–7FF receive filter and 100 ms timeout; then for each found module plus 7E0/7E2/7B0: ECU identification (1A 80/87/88/8A/90/9A/9B) and every Toyota data block 21 01–FF, with paced flow control. Only positive replies are recorded. No session changes, writes, clears or actuations. Live readings at the time of the scan are stamped at the top, so the raw blocks can be matched to known values.
+- **Share report**: sends the last Vehicle report or Deep scan through Android's share sheet (WhatsApp, email, Bluetooth…).
+- Not covered yet: Toyota body modules that use CAN extended addressing (750 + address byte).
 
 ## New in 0.8.0 — from the first real Vehicle report (23 Dec 2026)
 
