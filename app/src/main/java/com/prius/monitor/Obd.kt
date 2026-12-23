@@ -17,7 +17,8 @@ class Dtc(val code: String, val ecu: String, val kind: String) {
 /** A Toyota control unit outside the standard OBD2 set, reached on its own CAN address. */
 class Module(val name: String, val request: String, val reply: String, val detail: String = "")
 
-class ModuleResult(val module: Module, val answered: Boolean, val codes: List<Dtc>)
+/** answered: codes were read. present: the module replied, but refused the requests tried. */
+class ModuleResult(val module: Module, val answered: Boolean, val codes: List<Dtc>, val present: Boolean = answered)
 
 object Obd {
     /**
@@ -41,7 +42,7 @@ object Obd {
         Pid("11", "Throttle", "%", 1) { it[0] * 100 / 255.0 },
         Pid("0F", "Intake air", "°C", 1) { it[0] - 40.0 },
         Pid("46", "Outside air", "°C", 1) { it[0] - 40.0 },
-        Pid("2F", "Fuel level", "%", 1) { it[0] * 100 / 255.0 },
+        Pid("31", "Since codes cleared", "km", 2) { (it[0] * 256 + it[1]).toDouble() }, // this Prius does not report fuel level (PID 2F)
     )
 
     /** Readings used for fuel measurement (not shown as tiles). */
@@ -97,7 +98,8 @@ object Obd {
         "C0205" to "Front left wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
         "C0210" to "Rear right wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
         "C0215" to "Rear left wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
-        "C1241" to "Low power supply voltage to the brake computer. Often a weak 12V battery — check it first.",
+        "C1241" to "Low power supply voltage to the brake computer. Usually stored after the 12V battery was weak, flat or disconnected — test the 12V battery. If it is healthy and the code doesn't return after clearing, it was a one-off.",
+        "U0126" to "Lost communication with the steering angle sensor. Together with C1241 this usually comes from a low-voltage event (weak or disconnected 12V battery), not a broken sensor. Clear it and see if it returns.",
         "C1259" to "Hybrid system regenerative braking malfunction. Usually set together with a hybrid (P) code — read those first.",
         "C1310" to "Hybrid system malfunction reported to the brake computer. Read the hybrid (P) codes first.",
     )

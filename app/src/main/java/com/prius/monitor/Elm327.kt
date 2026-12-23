@@ -33,7 +33,7 @@ class Elm327(private val transport: Transport) {
     fun initialise(): String {
         adapterVersion = command("ATZ", 4000).lines().lastOrNull { it.isNotBlank() }?.trim() ?: ""
         Thread.sleep(300)
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1", "ATSP6")) command(c)
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT1", "ATAR", "ATSP6")) command(c)
         var probe = command("0100", 6000)
         if (parse(probe).isEmpty()) {
             // Not the usual Prius protocol (CAN 11-bit 500k): let the adapter search for it.
@@ -78,11 +78,12 @@ class Elm327(private val transport: Transport) {
                 sb.append("\n== ${m.first} (${m.second} → ${m.third}) ==\n")
                 command("ATSH" + m.second)
                 command("ATCRA" + m.third)
-                cmds.forEach { ask(it, 5000) }
+                if (m.second == "7E2") pace("7E2")
+                cmds.forEach { ask(it, 6000) }
+                if (m.second == "7E2") command("ATFCSM0")
             }
         } finally {
-            command("ATCRA")
-            command("ATSH7DF")
+            restoreDefaults()
         }
         sb.toString()
     }
@@ -129,8 +130,13 @@ class Elm327(private val transport: Transport) {
         try {
             command("ATSH" + m.request)
             command("ATCRA" + m.reply)
+            var present = false
             for ((req, ok) in listOf("03" to 0x43, "13" to 0x53, "1902FF" to 0x59)) {
-                val d = request(req, 4000)[m.reply] ?: continue
+                // Toyota modules can be slow over Bluetooth LE: wait longer and try twice.
+                var d = request(req, 6000)[m.reply]
+                if (d == null) d = request(req, 6000)[m.reply]
+                if (d == null) continue
+                if (d.isNotEmpty()) present = true
                 if (d.isEmpty() || d[0] != ok) continue
                 val codes = mutableListOf<Dtc>()
                 if (ok == 0x59) {
@@ -151,10 +157,49 @@ class Elm327(private val transport: Transport) {
                 }
                 return ModuleResult(m, true, codes)
             }
-            ModuleResult(m, false, emptyList())
+            ModuleResult(m, false, emptyList(), present)
         } finally {
-            command("ATCRA")
-            command("ATSH7DF")
+            restoreDefaults()
+        }
+    }
+
+    /** Back to broadcast requests with the normal receive filter. */
+    private fun restoreDefaults() {
+        command("ATFCSM0")
+        command("ATCRA")
+        command("ATAR")
+        command("ATSH7DF")
+    }
+
+    /**
+     * Ask the ECU to leave a gap between the frames of a long reply. Bluetooth LE adapters
+     * can drop frames when an ECU sends them back to back.
+     */
+    private fun pace(requestHeader: String) {
+        command("ATFCSH$requestHeader")
+        command("ATFCSD300008") // clear to send, no block limit, 8 ms between frames
+        command("ATFCSM1")
+    }
+
+    /**
+     * Hybrid battery block voltages from the hybrid control computer (request 21 81 to 7E2).
+     * 3rd-generation Prius: 14 blocks, each (A*256+B) × 79.99 / 65535 volts.
+     * Experimental until confirmed on more readings. Returns null if the reply was incomplete.
+     */
+    fun readHybridBlocks(): DoubleArray? = synchronized(lock) {
+        try {
+            command("ATSH7E2")
+            command("ATCRA7EA")
+            pace("7E2")
+            repeat(3) {
+                val d = request("2181", 5000)["7EA"]
+                if (d != null && d.size >= 30 && d[0] == 0x61 && d[1] == 0x81) {
+                    return DoubleArray(14) { i -> (d[2 + i * 2] * 256 + d[3 + i * 2]) * 79.99 / 65535 }
+                }
+            }
+            null
+        } finally {
+            restoreDefaults()
         }
     }
 
@@ -189,9 +234,17 @@ class Elm327(private val transport: Transport) {
                         val len = ((pci and 0x0F) shl 8) or first[1]
                         val data = ArrayList<Int>()
                         first.drop(2).forEach { data += it }
-                        list.drop(1).filter { it.isNotEmpty() && (it[0] shr 4) == 2 }
-                            .forEach { cf -> cf.drop(1).forEach { data += it } }
-                        result[header] = data.take(len).toIntArray()
+                        // Consecutive frames must arrive in sequence (1, 2, … F, 0, 1 …).
+                        // If one was lost, the reply is incomplete: drop it rather than misread it.
+                        var expect = 1
+                        var complete = true
+                        for (cf in list.drop(1)) {
+                            if (cf.isEmpty() || (cf[0] shr 4) != 2) continue
+                            if ((cf[0] and 0x0F) != expect) { complete = false; break }
+                            cf.drop(1).forEach { data += it }
+                            expect = (expect + 1) and 0x0F
+                        }
+                        if (complete && data.size >= len) result[header] = data.take(len).toIntArray()
                     }
                 }
             }

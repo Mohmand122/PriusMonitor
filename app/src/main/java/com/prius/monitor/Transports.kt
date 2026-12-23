@@ -170,6 +170,21 @@ class DemoTransport : Transport {
         if (cmd == "ATRV") return "14.1V"
         if (cmd.startsWith("AT")) return if (cmd == "ATZ" || cmd == "ATI") "ELM327 v1.5 (DEMO)" else "OK"
         if (header == "7B0") return if (cmd == "03") frame("7B8", 0x43, 0x01, 0x42, 0x05) else "NO DATA" // C0205
+        if (header == "7E2" && cmd == "2181") {
+            val v = IntArray(14) { ((16.7 + (if (it == 9) -0.25 else 0.0) + 0.03 * Math.sin(it + System.currentTimeMillis() / 1000.0)) * 65535 / 79.99).toInt() }
+            val bytes = mutableListOf(0x61, 0x81)
+            v.forEach { bytes += it shr 8; bytes += it and 0xFF }
+            repeat(5) { bytes += 0 }
+            val lines = mutableListOf("7EA10%02X".format(bytes.size) + bytes.take(6).joinToString("") { "%02X".format(it) })
+            var i = 6; var seq = 1
+            while (i < bytes.size) {
+                val chunk = bytes.subList(i, minOf(bytes.size, i + 7)).toMutableList()
+                while (chunk.size < 7) chunk += 0
+                lines += "7EA2%X".format(seq) + chunk.joinToString("") { "%02X".format(it) }
+                i += 7; seq = (seq + 1) and 0xF
+            }
+            return lines.joinToString("\r")
+        }
         if (header != "7DF") return "NO DATA"
         val s = (System.currentTimeMillis() - t0) / 1000.0
         val speed = (45 + 35 * Math.sin(s / 9)).toInt().coerceAtLeast(0)
@@ -192,6 +207,7 @@ class DemoTransport : Transport {
             "0106" -> frame("7E8", 0x41, 0x06, 130)
             "0107" -> frame("7E8", 0x41, 0x07, 126)
             "015E" -> "NO DATA"
+            "0131" -> frame("7E8", 0x41, 0x31, 0x00, 0x2A)
             "0101" -> frame("7E8", 0x41, 0x01, if (codesCleared) 0x00 else 0x81, 0x07, 0x65, if (codesCleared) 0x65 else 0x04)
             "03" -> if (codesCleared) frame("7E8", 0x43, 0x00)
                     else frame("7E8", 0x43, 0x01, 0x04, 0x01) + "\r" + frame("7EA", 0x43, 0x01, 0x0A, 0x93)

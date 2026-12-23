@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.7.0
+# PriusMonitor Pro — 0.8.0
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,21 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.8.0 — from the first real Vehicle report (23 Dec 2026)
+
+What the car answered (adapter: ELM327 v1.4b over Bluetooth LE, "OBDII to Bluetooth Interpreter (dnd.cn)"; ISO 15765-4 CAN 11/500):
+- Engine ECU 7E8 "ECM-EngineControl" and hybrid ECU 7EA "HPCM-HybridEtCtrl". VIN (0902) not reported. Supported: 7E8 01–20: 01 03–07 0B–11 13 15 1C 1F 20; 21–40: 21 24 2C 2E 30 31 33 34 3C 3E 40; 41–60: 42–45 47 4C–4E. 7EA: 21 30 31 33 40 42 46 49 4A 4D 4E 51 5B 60. **No fuel level (2F) or fuel rate (5E).**
+- ABS 7B0/7B8: mode 03 and 19 refused (7F 11); **mode 13 works** — returned C1241 and U0126.
+- Airbag 780/788 and steering 7A1/7A9: present but refuse 03/19; 13 not answered.
+- Hybrid ECU 7E2/7EA, request 21 81: 35-byte reply; 14 × 2-byte block voltages, scale × 79.99/65535 (≈16.7 V each). Three consecutive frames were lost over BLE. 7E3/7EB battery ECU: no reply.
+
+Changes:
+- Receive filter reset with `ATAR` (and at start-up); Toyota module requests wait 6 s and retry once; modules that reply but refuse are shown as *present* rather than *no reply*; fault scan logs each module's status.
+- ISO-TP: consecutive frames are checked for sequence; incomplete replies are discarded instead of misread.
+- Long replies from the hybrid ECU are paced with custom flow control (`ATFCSH7E2`, `ATFCSD300008`, `ATFCSM1`; reset with `ATFCSM0`).
+- **Hybrid battery blocks** on the Live tab every 10 s: 14 voltages, total, spread, lowest block; spread rating in Service health (≤0.3 V good, 0.3–0.6 watch, >0.6 check). Experimental.
+- Fuel level tile replaced by *Distance since codes cleared* (PID 31). Plain-language C1241 and U0126.
 
 ## New in 0.7.0 — Health ratings and driving warnings
 

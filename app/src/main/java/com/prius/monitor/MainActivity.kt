@@ -73,6 +73,11 @@ class MainActivity : Activity() {
     private var monitor: MonitorStatus? = null
     private var firstCodeCount: Int? = null
     private var lastStatusRead = 0L
+    private var lastBlocksRead = 0L
+    private var blocks: DoubleArray? = null
+    private var blockFailures = 0
+    private val blockViews = mutableListOf<TextView>()
+    private lateinit var blockSummary: TextView
     private lateinit var alertBanner: TextView
     private val activeAlerts = mutableSetOf<String>()
     private val snoozedUntil = mutableMapOf<String, Long>()
@@ -229,7 +234,23 @@ class MainActivity : Activity() {
         recordInfo = text("Records every reading to a CSV file you can open in Excel.", 14f, muted)
         bar.addView(recordInfo, lp(0, weight = 1f))
         col.addView(bar)
-        col.addView(text("“—” means the car did not report that reading. Hybrid battery % is the car's own state-of-charge reading (OBD PID 5B).", 13f, muted), lp())
+        col.addView(text("Hybrid battery blocks (experimental)", 18f, ink, true), lp())
+        blockSummary = text("Connect to read the 14 block voltages from the hybrid computer.", 14f, muted)
+        col.addView(blockSummary, lp())
+        for (r in 0 until 2) {
+            val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 0 until 7) {
+                val n = r * 7 + c + 1
+                val t = text("B$n\n—", 15f, ink, true).apply {
+                    gravity = Gravity.CENTER; background = rounded(panel, 8); setPadding(dp(4), dp(6), dp(4), dp(6))
+                }
+                blockViews += t
+                br.addView(t, lp(0, weight = 1f, margin = 3))
+            }
+            col.addView(br)
+        }
+        col.addView(text("“—” means the car did not report that reading. Hybrid battery % is the car's own state-of-charge reading (OBD PID 5B). " +
+            "Block voltages are read every 10 seconds; what matters is how far apart they are, not the exact values.", 13f, muted), lp())
         return ScrollView(this).apply { addView(col) }
     }
 
@@ -414,6 +435,7 @@ class MainActivity : Activity() {
                 setStatus("Connected · ${t.name} · $version", accent)
                 demoBanner.visibility = if (t is DemoTransport) View.VISIBLE else View.GONE
                 health.reset(); monitor = null; firstCodeCount = null; lastStatusRead = 0L
+                blocks = null; blockFailures = 0; lastBlocksRead = 0L
                 activeAlerts.clear(); snoozedUntil.clear()
                 refreshSystems()
                 connectBtn.text = "Disconnect"
@@ -500,6 +522,14 @@ class MainActivity : Activity() {
                     latest["44"], latest["06"], latest["07"], latest["5E"])
                 val now = System.currentTimeMillis()
                 health.update(now, latest["05"], latest["0C"], latest["5B"])
+                if (now - lastBlocksRead > 10_000 && blockFailures < 6) {
+                    lastBlocksRead = now
+                    val b = try { withContext(Dispatchers.IO) { e.readHybridBlocks() } }
+                        catch (ex: CancellationException) { throw ex } catch (ex: Exception) { lostConnection(ex); return@launch }
+                    if (b != null) { blocks = b; blockFailures = 0 } else blockFailures++
+                    updateBlocks()
+                    refreshSystems()
+                }
                 if (now - lastStatusRead > 30_000) {
                     lastStatusRead = now
                     val st = try { withContext(Dispatchers.IO) { MonitorStatus.parse(e.request("0101")) } }
@@ -588,6 +618,7 @@ class MainActivity : Activity() {
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
                 val checked = "Engine & hybrid system: checked\n" + modules.joinToString("\n") { r ->
                     r.module.name + ": " + when {
+                        !r.answered && r.present -> "responds, but refuses the fault-code requests tried (not readable yet)"
                         !r.answered -> "no reply (not supported yet on this car)"
                         r.codes.isEmpty() -> "checked, no codes"
                         else -> "${r.codes.size} code${if (r.codes.size > 1) "s" else ""}"
@@ -603,7 +634,7 @@ class MainActivity : Activity() {
                     faultSummary.setTextColor(bad)
                     codes.forEach { faultList.addView(faultCard(it), lp(ViewGroup.LayoutParams.MATCH_PARENT)) }
                 }
-                log("Fault scan: " + if (codes.isEmpty()) "none" else codes.joinToString { "${it.code} (${it.ecu}, ${it.kind})" })
+                log("Fault scan: " + (if (codes.isEmpty()) "none" else codes.joinToString { "${it.code} (${it.ecu}, ${it.kind})" }) + "\n" + checked)
             } catch (ex: Exception) {
                 faultSummary.text = "Scan failed: ${ex.message}"; faultSummary.setTextColor(bad)
             }
@@ -695,12 +726,14 @@ class MainActivity : Activity() {
             val st = when {
                 r == null -> "Not tested yet — run Scan for faults" to muted
                 r.answered -> ok.first + " — fault codes readable" to accent
+                r.present -> "Responds — fault codes need a different request" to warn
                 else -> "No reply — needs Toyota-specific setup" to warn
             }
             rows += Triple(m.name, m.detail, st)
         }
         rows += listOf(
-            Triple("Hybrid battery blocks", "Voltage, temperature and resistance of each block; cooling fan.", enhanced),
+            Triple("Hybrid battery blocks", "Voltage of each of the 14 blocks (temperatures and resistance still to come).",
+                if (blocks != null) "Working — block voltages (experimental)" to accent else if (blockFailures >= 6) "Not readable on this connection" to warn else enhanced),
             Triple("Inverter & motor-generators", "Inverter temperature and cooling, MG1/MG2 speed and torque.", enhanced),
             Triple("Transaxle, A/C and body", "Transaxle temperature, electric A/C compressor, body computer.", enhanced),
             Triple("Suspension, shocks, brake wear", "No sensors in the car — needs a physical inspection.", "Physical check only" to muted),
@@ -918,6 +951,15 @@ class MainActivity : Activity() {
                 else -> "Fuel mixture: trims ${if (total >= 0) "+" else ""}${format(total, 0)}% — OK (within ±15%)."
             }
         } else lines += "Fuel mixture: shows once the engine has run."
+        blocks?.let { b ->
+            val spread = b.max() - b.min()
+            val low = b.indexOfFirst { it == b.min() } + 1
+            lines += "Hybrid battery blocks — " + when {
+                spread > 0.6 -> "CHECK: ${format(spread, 2)} V between blocks (block $low lowest). A weak block — have the hybrid battery tested."
+                spread > 0.3 -> "WATCH: ${format(spread, 2)} V between blocks (block $low lowest). Compare again under acceleration; above 0.6 V needs attention."
+                else -> "GOOD: blocks within ${format(spread, 2)} V of each other."
+            }
+        }
         val hv = health.hybridBattery()
         lines += "Hybrid battery behaviour — ${hv.rating.label.uppercase()}: ${hv.text}"
         return lines.joinToString("\n")
@@ -1006,5 +1048,26 @@ class MainActivity : Activity() {
         alertBanner.text = "⚠ " + shown.values.joinToString("\n⚠ ") + "\n(tap to hide for 10 minutes)"
         alertBanner.visibility = View.VISIBLE
         if (isNew) try { tone?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 600) } catch (_: Exception) {}
+    }
+
+    private fun updateBlocks() {
+        val b = blocks
+        if (b == null) {
+            blockSummary.text = if (blockFailures >= 6) "The hybrid computer's block voltages could not be read completely over this adapter connection."
+                else "Reading block voltages…"
+            return
+        }
+        val mn = b.min(); val mx = b.max(); val spread = mx - mn
+        blockSummary.text = "Total ${format(b.sum(), 0)} V · lowest ${format(mn, 2)} V · highest ${format(mx, 2)} V · spread ${format(spread, 2)} V " +
+            when { spread > 0.6 -> "— CHECK"; spread > 0.3 -> "— WATCH"; else -> "— good" }
+        blockSummary.setTextColor(when { spread > 0.6 -> bad; spread > 0.3 -> warn; else -> muted })
+        b.forEachIndexed { i, v ->
+            val t = blockViews.getOrNull(i) ?: return@forEachIndexed
+            t.text = "B${i + 1}\n${format(v, 2)}"
+            t.setTextColor(when {
+                spread > 0.3 && v == mn -> if (spread > 0.6) bad else warn
+                else -> ink
+            })
+        }
     }
 }
