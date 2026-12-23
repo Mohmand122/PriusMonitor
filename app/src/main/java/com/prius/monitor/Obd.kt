@@ -99,6 +99,7 @@ object Obd {
         "C0210" to "Rear right wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
         "C0215" to "Rear left wheel speed sensor. Check the sensor, its wiring, and the wheel bearing.",
         "C1241" to "Low power supply voltage to the brake computer. Usually stored after the 12V battery was weak, flat or disconnected — test the 12V battery. If it is healthy and the code doesn't return after clearing, it was a one-off.",
+        "U0073" to "CAN communication bus off: the car's computers briefly lost their network link. Usually set at the same moment as C1241/U0126 by a low 12V voltage event; if it keeps returning, have the 12V battery, earth points and CAN wiring checked.",
         "U0126" to "Lost communication with the steering angle sensor. Together with C1241 this usually comes from a low-voltage event (weak or disconnected 12V battery), not a broken sensor. Clear it and see if it returns.",
         "C1259" to "Hybrid system regenerative braking malfunction. Usually set together with a hybrid (P) code — read those first.",
         "C1310" to "Hybrid system malfunction reported to the brake computer. Read the hybrid (P) codes first.",
