@@ -57,6 +57,34 @@ class Elm327(private val transport: Transport) {
     var supported: Set<String> = emptySet()
         private set
 
+    private var workingGap: String? = null
+    /** Candidate hybrid block internal resistance (mΩ), read with the block voltages. */
+    var lastResistance: IntArray? = null
+        private set
+
+    /**
+     * One read-only pass over the given Toyota data blocks. Returns "module:block" → bytes.
+     * Used by the Find-changes test.
+     */
+    fun snapshot(blocks: List<Triple<String, String, List<String>>>): Map<String, IntArray> = synchronized(lock) {
+        val out = LinkedHashMap<String, IntArray>()
+        try {
+            command("ATST19")
+            for ((req, reply, pids) in blocks) {
+                command("ATSH$req"); command("ATCRA$reply"); pace(req)
+                for (p in pids) {
+                    val d = request("21$p", 1500)[reply] ?: continue
+                    if (d.size >= 2 && d[0] == 0x61) out["$req:21$p"] = d
+                }
+                command("ATFCSM0")
+            }
+        } finally {
+            command("ATST32")
+            restoreDefaults()
+        }
+        out
+    }
+
     /** Raw adapter text of the last hybrid block request, for troubleshooting. */
     var lastBlocksRaw = ""
         private set
@@ -286,13 +314,22 @@ class Elm327(private val transport: Transport) {
         try {
             command("ATSH7E2")
             command("ATCRA7EA")
-            pace("7E2")
-            repeat(3) {
-                val raw = command("2181", 5000)
-                lastBlocksRaw = raw.replace("\r", " | ").replace("\n", " | ").trim()
-                val d = parse(raw)["7EA"]
-                if (d != null && d.size >= 30 && d[0] == 0x61 && d[1] == 0x81) {
-                    return DoubleArray(14) { i -> (d[2 + i * 2] * 256 + d[3 + i * 2]) * 79.99 / 65535 }
+            // Try gaps between frames until one gets the whole reply through this adapter;
+            // remember the one that worked.
+            val order = (listOfNotNull(workingGap) + listOf("08", "20", "40", "7F", "00")).distinct()
+            for (gap in order) {
+                command("ATFCSH7E2"); command("ATFCSD3000$gap"); command("ATFCSM1")
+                repeat(2) {
+                    val raw = command("2181", 5000)
+                    lastBlocksRaw = "gap $gap ms: " + raw.replace("\r", " | ").replace("\n", " | ").trim()
+                    val d = parse(raw)["7EA"]
+                    if (d != null && d.size >= 30 && d[0] == 0x61 && d[1] == 0x81) {
+                        workingGap = gap
+                        // Candidate: block internal resistance, one byte per block (mΩ). Unconfirmed.
+                        val r = parse(command("2195", 4000))["7EA"]
+                        lastResistance = if (r != null && r.size >= 16 && r[0] == 0x61 && r[1] == 0x95) IntArray(14) { r[2 + it] } else null
+                        return DoubleArray(14) { i -> (d[2 + i * 2] * 256 + d[3 + i * 2]) * 79.99 / 65535 }
+                    }
                 }
             }
             null

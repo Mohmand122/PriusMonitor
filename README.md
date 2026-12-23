@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.9.1
+# PriusMonitor Pro — 0.10.0
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,20 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.10.0 — from the first Deep scan (23 Dec 2026, 17:57, READY, engine off, coolant 34 °C, SOC 63%)
+
+Modules answering tester-present: 712→71A, 727→72F, 780→788, 784→78C, 7A1→7A9, 7C6→7CE, 7E0→7E8, 7E2→7EA (all refuse 3E itself with 7F 3E 11/12, which proves presence). 0906 CVN from 7EA. Mode 21 blocks returned: see `Obd.knownBlocks` and the raw report.
+
+Unconfirmed candidates:
+- 7E2 21 95 → 14 bytes, all 0x13 → hybrid block internal resistance (mΩ)? Shown as "candidate" under the block voltages.
+- 712 21 61 → 42 41 42 7F FF and 21 62 → 3F 3F 3F 80 00 → battery temperatures (A−40 → 26/25/26 °C and 23 °C)? Not shown yet.
+- 7E2 21 81 (block voltages) did not arrive complete during the scan.
+
+Changes:
+- **Find changes** (Console): guided read-only test, 15 steps × 25 s (parking brake, brake pedal, headlights, A/C, door, steering, seat belt). Reads every known block of 7C6, 727, 7B0, 780, 7A1, 712 repeatedly and logs which bytes change at each step; live polling pauses. Purpose: identify the parking-brake signal and other body data.
+- Fault scan now also tries modules 712, 727, 784 and 7C6 (03 / 13 / 19).
+- Hybrid block read tries frame gaps 8, 32, 64, 127 and 0 ms (`ATFCSD3000xx`) and keeps the one that works; also reads the 21 95 resistance candidate.
 
 ## New in 0.9.1
 

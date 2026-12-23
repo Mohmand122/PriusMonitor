@@ -74,6 +74,9 @@ class MainActivity : Activity() {
     private var firstCodeCount: Int? = null
     private var lastStatusRead = 0L
     private var lastBlocksRead = 0L
+    @Volatile private var pollPaused = false
+    private val demoText = "DEMO DATA — these readings are simulated, not from your car. Choose Bluetooth, Wi-Fi or USB to read the Prius."
+    private var finderJob: Job? = null
     private var blocks: DoubleArray? = null
     private var blockFailures = 0
     private val blockViews = mutableListOf<TextView>()
@@ -166,7 +169,7 @@ class MainActivity : Activity() {
         statusText = text("Not connected", 15f, muted)
         top.addView(statusText, lp(weight = 1f).apply { width = 0 })
         root.addView(top)
-        demoBanner = text("DEMO DATA — these readings are simulated, not from your car. Choose Bluetooth, Wi-Fi or USB to read the Prius.", 15f, Color.BLACK, true).apply {
+        demoBanner = text(demoText, 15f, Color.BLACK, true).apply {
             setBackgroundColor(warn); setPadding(dp(14), dp(8), dp(14), dp(8)); visibility = View.GONE
         }
         root.addView(demoBanner, lp(ViewGroup.LayoutParams.MATCH_PARENT, margin = 4))
@@ -286,6 +289,7 @@ class MainActivity : Activity() {
         reportBar.addView(button("Copy report") { copyReport() }, lp())
         reportBar.addView(button("Deep scan") { confirmDeepScan() }, lp())
         reportBar.addView(button("Share report") { shareReport() }, lp())
+        reportBar.addView(button("Find changes") { confirmFinder() }, lp())
         reportBar.addView(text("Read-only check of your adapter, car and Toyota modules. Send the report to add Toyota-specific data for your car.", 13f, muted), lp(0, weight = 1f))
         col.addView(reportBar)
         consoleLog = text("Send raw ELM327 / OBD2 commands. Useful for testing Prius-specific readings.\n", 14f, ink).apply {
@@ -468,6 +472,7 @@ class MainActivity : Activity() {
     }
 
     private fun disconnect() {
+        finderJob?.cancel(); finderJob = null
         pollJob?.cancel(); pollJob = null
         fuel.pause()
         stopRecording()
@@ -530,6 +535,7 @@ class MainActivity : Activity() {
                 return true
             }
             while (isActive) {
+                if (pollPaused) { delay(500); continue }
                 val e = elm ?: break
                 for (p in fast) if (!readOne(e, p)) return@launch
                 repeat(2) { if (!readOne(e, slow[turn++ % slow.size])) return@launch }
@@ -1078,6 +1084,9 @@ class MainActivity : Activity() {
         val mn = b.min(); val mx = b.max(); val spread = mx - mn
         blockSummary.text = "Total ${format(b.sum(), 0)} V · lowest ${format(mn, 2)} V · highest ${format(mx, 2)} V · spread ${format(spread, 2)} V " +
             when { spread > 0.6 -> "— CHECK"; spread > 0.3 -> "— WATCH"; else -> "— good" }
+        elm?.lastResistance?.let { r ->
+            blockSummary.append("\nInternal resistance (candidate, unconfirmed): ${r.min()}–${r.max()} mΩ across blocks")
+        }
         blockSummary.setTextColor(when { spread > 0.6 -> bad; spread > 0.3 -> warn; else -> muted })
         b.forEachIndexed { i, v ->
             val t = blockViews.getOrNull(i) ?: return@forEachIndexed
@@ -1144,4 +1153,88 @@ class MainActivity : Activity() {
     }
 
     private fun e0supported(): String = elm?.supported?.sorted()?.joinToString(" ")?.ifEmpty { "(unknown)" } ?: "(not connected)"
+
+    // ---- Find changes: guided, read-only test to identify what each data byte means ----
+
+    private val finderSteps = listOf(
+        "Leave everything as it is",
+        "Apply the parking brake (foot pedal)",
+        "Release the parking brake",
+        "Press and hold the brake pedal",
+        "Release the brake pedal",
+        "Turn the headlights ON",
+        "Turn the headlights OFF",
+        "Turn the A/C ON",
+        "Turn the A/C OFF",
+        "Open the driver's door",
+        "Close the driver's door",
+        "Turn the steering wheel fully left",
+        "Turn the steering wheel back to the centre",
+        "Fasten the driver's seat belt",
+        "Unfasten the seat belt",
+    )
+
+    private fun confirmFinder() {
+        if (elm == null || transport is DemoTransport) { toast("Connect to the car first."); return }
+        AlertDialog.Builder(this).setTitle("Find changes (read-only)")
+            .setMessage("Park with the car in READY (gear P). The app will show one simple action at a time in a yellow banner — for example \"Apply the parking brake\". " +
+                "Do it, then wait until the banner changes (about 25 seconds per step, ${finderSteps.size} steps, about 6–7 minutes).\n\n" +
+                "The app only reads data while you do this. When it finishes, tap Share report and send it to Claude.")
+            .setPositiveButton("Start") { _, _ -> runFinder() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun runFinder() {
+        val e = elm ?: return
+        showTab(5)
+        finderJob?.cancel()
+        finderJob = scope.launch {
+            pollPaused = true
+            val sb = StringBuilder("PriusMonitor Pro find-changes test · " +
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date()) + "\nConnection: ${transport?.name}\n")
+            fun note(line: String) { sb.append(line).append('\n'); log(line) }
+            var prev: Map<String, IntArray>? = null
+            val t0 = System.currentTimeMillis()
+            try {
+                finderSteps.forEachIndexed { i, step ->
+                    demoBanner.text = "STEP ${i + 1} of ${finderSteps.size}: ${step.uppercase()}"
+                    demoBanner.visibility = View.VISIBLE
+                    try { tone?.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 300) } catch (_: Exception) {}
+                    note("\n--- STEP ${i + 1}: $step (t=${(System.currentTimeMillis() - t0) / 1000}s)")
+                    val end = System.currentTimeMillis() + 25_000
+                    while (System.currentTimeMillis() < end) {
+                        val snap = withContext(Dispatchers.IO) { e.snapshot(Obd.knownBlocks) }
+                        val t = (System.currentTimeMillis() - t0) / 1000
+                        val p = prev
+                        if (p == null) {
+                            note("t=${t}s baseline: ${snap.size} data blocks read")
+                            snap.forEach { (k, v) -> sb.append("  $k = ${v.joinToString("") { "%02X".format(it) }}\n") }
+                        } else {
+                            for ((k, v) in snap) {
+                                val old = p[k] ?: continue
+                                val diffs = (2 until maxOf(v.size, old.size)).filter { v.getOrNull(it) != old.getOrNull(it) }
+                                if (diffs.isNotEmpty()) note("t=${t}s $k: " + diffs.joinToString(", ") { b ->
+                                    "byte ${b - 1} %s→%s".format(old.getOrNull(b)?.let { "%02X".format(it) } ?: "--", v.getOrNull(b)?.let { "%02X".format(it) } ?: "--")
+                                })
+                            }
+                        }
+                        prev = snap
+                    }
+                }
+                note("\nFind-changes test finished.")
+            } catch (ex: CancellationException) { note("Stopped."); throw ex
+            } catch (ex: Exception) { note("Stopped: ${ex.message}")
+            } finally {
+                demoBanner.visibility = View.GONE
+                demoBanner.text = demoText
+                pollPaused = false
+                lastReport = sb.toString()
+                try {
+                    val dir = File(getExternalFilesDir(null), "reports").apply { mkdirs() }
+                    File(dir, "changes_" + SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date()) + ".txt").writeText(lastReport)
+                } catch (_: Exception) {}
+                log("Tap Share report to send this test to Claude.")
+            }
+        }
+    }
 }

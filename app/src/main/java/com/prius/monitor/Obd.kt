@@ -29,6 +29,11 @@ object Obd {
         Module("ABS / brakes / skid control", "7B0", "7B8", "Fault codes: wheel speed sensors, brake actuator, skid control, regenerative braking."),
         Module("Airbags", "780", "788", "Fault codes: airbag and seat-belt systems. Read-only — never cleared by this app."),
         Module("Power steering", "7A1", "7A9", "Fault codes: electric power steering motor and torque sensor."),
+        // Found by the deep scan of this car on 23 Dec 2026; their roles are not confirmed yet.
+        Module("Module 712 (hybrid-related, unconfirmed)", "712", "71A", "Answers Toyota data requests; likely hybrid battery or hybrid sub-computer."),
+        Module("Module 727 (unconfirmed)", "727", "72F", "Answers Toyota data requests; role still to be identified."),
+        Module("Module 784 (unconfirmed)", "784", "78C", "Present on the car network; role still to be identified."),
+        Module("Module 7C6 (unconfirmed)", "7C6", "7CE", "Answers Toyota data requests; possibly the dashboard (meter)."),
     )
 
     /** Readings shown on the Live screen, in this order. */
@@ -51,6 +56,19 @@ object Obd {
     val lambda = Pid("44", "Commanded lambda", "", 2, 3) { 2.0 * (it[0] * 256 + it[1]) / 65536 }
     val stft = Pid("06", "Short-term fuel trim", "%", 1, 1) { (it[0] - 128) * 100 / 128.0 }
     val ltft = Pid("07", "Long-term fuel trim", "%", 1, 1) { (it[0] - 128) * 100 / 128.0 }
+
+    /**
+     * Toyota data blocks that this car answered in the deep scan, by module (request → reply).
+     * Used by the Find-changes test to see which bytes move when something is switched.
+     */
+    val knownBlocks: List<Triple<String, String, List<String>>> = listOf(
+        Triple("7C6", "7CE", "24 26 29 3C 49 4A 4B 4C 53 82 89 9A".split(" ")),
+        Triple("727", "72F", "01 03 04 05 06 07 09 0F 10 11 12 13 14 15 16 17 1C 22".split(" ")),
+        Triple("7B0", "7B8", "04 05 06 07 0A 1C 1D 1F 20 3D 3E 47 48 58 5A 5E 5F A0 A1 A2 BF".split(" ")),
+        Triple("780", "788", "01 05 06 0A 0B 20 E1 EC".split(" ")),
+        Triple("7A1", "7A9", "03 0C 15 22 24 25 27 29 42 44 45 47 48 82 E2".split(" ")),
+        Triple("712", "71A", "21 25 26 41 61 62 87 92 C0 E1".split(" ")),
+    )
 
     /** Which control unit answered, by its CAN reply address (2014 Prius). */
     fun ecuName(header: String): String = when (header.uppercase()) {
