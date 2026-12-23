@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.9.0
+# PriusMonitor Pro — 0.9.1
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,12 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## New in 0.9.1
+
+- Live readings now follow the car's own supported-PID bitmaps (01 00/20/40/…, read at connect). Supported readings are never dropped after missed answers (Bluetooth LE replies can be late); unsupported ones are skipped. Without bitmaps, missed readings are retried every minute. The supported list is logged in the Console.
+- Hybrid block reads log the adapter's raw reply on the 1st and 6th failure, to diagnose lost frames.
+- U0073 description.
 
 ## New in 0.9.0 — Deep scan and Share report
 

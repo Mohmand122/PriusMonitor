@@ -498,6 +498,8 @@ class MainActivity : Activity() {
         pollJob?.cancel()
         pollJob = scope.launch {
             val misses = mutableMapOf<String, Int>()
+            val missSince = mutableMapOf<String, Long>()
+            log("Car reports these live readings: " + e0supported())
             // Speed, RPM and fuel flow every cycle (for accurate distance and fuel);
             // the other readings take turns, two per cycle.
             val fastCodes = setOf("0D", "0C")
@@ -505,12 +507,23 @@ class MainActivity : Activity() {
             val slow = Obd.livePids.filter { it.code !in fastCodes } + listOf(Obd.lambda, Obd.stft, Obd.ltft)
             var turn = 0
             suspend fun readOne(e: Elm327, p: Pid): Boolean {
-                if ((misses[p.code] ?: 0) >= 3) { latest[p.code] = null; return true } // not supported: stop asking
+                // Readings the car says it supports are always asked for: a missed answer over
+                // Bluetooth is only late, not unsupported. Unknown ones are retried every minute.
+                val sup = e.supported
+                if (sup.isNotEmpty() && p.code !in sup) { latest[p.code] = null; tileValues[p.code]?.text = "—"; return true }
+                if (sup.isEmpty() && (misses[p.code] ?: 0) >= 3) {
+                    if (System.currentTimeMillis() - (missSince[p.code] ?: 0L) < 60_000) { latest[p.code] = null; return true }
+                    misses[p.code] = 0
+                }
                 val v = try {
                     withContext(Dispatchers.IO) { e.readPid(p) }
                 } catch (ex: CancellationException) { throw ex
                 } catch (ex: Exception) { lostConnection(ex); return false }
-                if (v == null) misses[p.code] = (misses[p.code] ?: 0) + 1 else misses[p.code] = 0
+                if (v == null) {
+                    misses[p.code] = (misses[p.code] ?: 0) + 1
+                    if (misses[p.code] == 3) missSince[p.code] = System.currentTimeMillis()
+                    if (p.code in e.supported && (misses[p.code] ?: 0) < 3) return true // keep the last value briefly
+                } else misses[p.code] = 0
                 latest[p.code] = v
                 tileValues[p.code]?.text = v?.let { format(it, p.decimals) } ?: "—"
                 colourTile(p.code, v)
@@ -528,7 +541,10 @@ class MainActivity : Activity() {
                     lastBlocksRead = now
                     val b = try { withContext(Dispatchers.IO) { e.readHybridBlocks() } }
                         catch (ex: CancellationException) { throw ex } catch (ex: Exception) { lostConnection(ex); return@launch }
-                    if (b != null) { blocks = b; blockFailures = 0 } else blockFailures++
+                    if (b != null) { blocks = b; blockFailures = 0 } else {
+                        blockFailures++
+                        if (blockFailures == 1 || blockFailures == 6) log("Hybrid block read incomplete (attempt $blockFailures). Adapter replied: ${e.lastBlocksRaw.take(400)}")
+                    }
                     updateBlocks()
                     refreshSystems()
                 }
@@ -1126,4 +1142,6 @@ class MainActivity : Activity() {
             toast("No app available to share. Use Copy report instead.")
         }
     }
+
+    private fun e0supported(): String = elm?.supported?.sorted()?.joinToString(" ")?.ifEmpty { "(unknown)" } ?: "(not connected)"
 }
