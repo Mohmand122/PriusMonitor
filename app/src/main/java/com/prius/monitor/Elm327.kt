@@ -213,7 +213,7 @@ class Elm327(private val transport: Transport) {
 
             // Always include the modules already known to answer, even if 3E was ignored.
             val targets = linkedMapOf(0x7E0 to "7E8", 0x7E2 to "7EA", 0x7B0 to "7B8")
-            found.forEach { (id, h) -> targets.putIfAbsent(id, h) }
+            found.forEach { (id, h) -> if (id !in targets) targets[id] = h }
             var n = 0
             for ((id, reply) in targets) {
                 n++
