@@ -27,6 +27,9 @@ import java.io.FileWriter
 import java.text.SimpleDateFormat
 import java.util.*
 
+/** Toyota-specific hybrid block reads; off until shown not to disturb the car's network. */
+private const val HV_BLOCKS_ENABLED = false
+
 class MainActivity : Activity() {
 
     // ---- colours (dark, high-contrast for driving) ----
@@ -238,7 +241,8 @@ class MainActivity : Activity() {
         bar.addView(recordInfo, lp(0, weight = 1f))
         col.addView(bar)
         col.addView(text("Hybrid battery blocks (experimental)", 18f, ink, true), lp())
-        blockSummary = text("Connect to read the 14 block voltages from the hybrid computer.", 14f, muted)
+        blockSummary = text(if (HV_BLOCKS_ENABLED) "Connect to read the 14 block voltages from the hybrid computer."
+            else "Paused for safety: reading these Toyota blocks needs more testing on this car.", 14f, muted)
         col.addView(blockSummary, lp())
         for (r in 0 until 2) {
             val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -287,9 +291,9 @@ class MainActivity : Activity() {
         val reportBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         reportBar.addView(button("Vehicle report", accent) { runReport() }, lp())
         reportBar.addView(button("Copy report") { copyReport() }, lp())
-        reportBar.addView(button("Deep scan") { confirmDeepScan() }, lp())
+
         reportBar.addView(button("Share report") { shareReport() }, lp())
-        reportBar.addView(button("Find changes") { confirmFinder() }, lp())
+
         reportBar.addView(text("Read-only check of your adapter, car and Toyota modules. Send the report to add Toyota-specific data for your car.", 13f, muted), lp(0, weight = 1f))
         col.addView(reportBar)
         consoleLog = text("Send raw ELM327 / OBD2 commands. Useful for testing Prius-specific readings.\n", 14f, ink).apply {
@@ -543,7 +547,8 @@ class MainActivity : Activity() {
                     latest["44"], latest["06"], latest["07"], latest["5E"])
                 val now = System.currentTimeMillis()
                 health.update(now, latest["05"], latest["0C"], latest["5B"])
-                if (now - lastBlocksRead > 10_000 && blockFailures < 6) {
+                // Hybrid block reads are paused until they are proven safe on this car (see README).
+                if (HV_BLOCKS_ENABLED && now - lastBlocksRead > 10_000 && blockFailures < 6) {
                     lastBlocksRead = now
                     val b = try { withContext(Dispatchers.IO) { e.readHybridBlocks() } }
                         catch (ex: CancellationException) { throw ex } catch (ex: Exception) { lostConnection(ex); return@launch }

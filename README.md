@@ -1,4 +1,4 @@
-# PriusMonitor Pro — 0.10.0
+# PriusMonitor Pro — 0.10.1
 
 OBD2 diagnostic app for the owner's **2014 Toyota Prius S** (3rd generation, ZVW30 family; exact market and ECU calibration still to be confirmed), built for its Android head unit.
 
@@ -6,6 +6,17 @@ Head unit reported by the owner: Android label `NK 12.0` (not verified as API 31
 
 **Download the latest APK:** https://github.com/Mohmand122/PriusMonitor/releases/download/latest/PriusMonitor.apk
 Every push to `main` builds it automatically (GitHub Actions, `.github/workflows/build.yml`).
+
+## 0.10.1 — SAFETY ROLLBACK (23 Dec 2026)
+
+After the Deep scan, the car showed LOW ENGINE OIL PRESSURE, red brake, ABS, skid-control and master warnings at once — the pattern of a disturbed CAN network, most likely from the scan sending tester-present frames to every ID 700–7F7 plus long request sweeps. Removed/disabled:
+- Deep scan and Find-changes buttons (code kept, not reachable).
+- Fault-code requests to the newly found modules 712/727/784/7C6.
+- Periodic hybrid block reads (21 81 with custom flow control) — `HV_BLOCKS_ENABLED = false`.
+
+Remaining Toyota-specific traffic: only when the user taps Scan for faults (ABS 7B0, airbag 780, steering 7A1) or Vehicle report. Live data uses standard OBD2 requests only.
+
+Rule going forward: no address sweeps; new Toyota requests only one at a time, to known diagnostic addresses, after a single manual test.
 
 ## New in 0.10.0 — from the first Deep scan (23 Dec 2026, 17:57, READY, engine off, coolant 34 °C, SOC 63%)
 

@@ -11,8 +11,8 @@ android {
         applicationId = "com.prius.monitor"
         minSdk = 21
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.10.0-pro"
+        versionCode = 12
+        versionName = "0.10.1-pro"
     }
 
     buildTypes {

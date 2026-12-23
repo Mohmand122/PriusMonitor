@@ -29,11 +29,6 @@ object Obd {
         Module("ABS / brakes / skid control", "7B0", "7B8", "Fault codes: wheel speed sensors, brake actuator, skid control, regenerative braking."),
         Module("Airbags", "780", "788", "Fault codes: airbag and seat-belt systems. Read-only — never cleared by this app."),
         Module("Power steering", "7A1", "7A9", "Fault codes: electric power steering motor and torque sensor."),
-        // Found by the deep scan of this car on 23 Dec 2026; their roles are not confirmed yet.
-        Module("Module 712 (hybrid-related, unconfirmed)", "712", "71A", "Answers Toyota data requests; likely hybrid battery or hybrid sub-computer."),
-        Module("Module 727 (unconfirmed)", "727", "72F", "Answers Toyota data requests; role still to be identified."),
-        Module("Module 784 (unconfirmed)", "784", "78C", "Present on the car network; role still to be identified."),
-        Module("Module 7C6 (unconfirmed)", "7C6", "7CE", "Answers Toyota data requests; possibly the dashboard (meter)."),
     )
 
     /** Readings shown on the Live screen, in this order. */
